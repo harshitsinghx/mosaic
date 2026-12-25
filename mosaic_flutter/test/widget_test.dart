@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mosaic/config/app_config.dart';
 import 'package:mosaic/config/drawing_palette.dart';
 import 'package:mosaic/config/game_pictures.dart';
+import 'package:mosaic/config/round_timer.dart';
 import 'package:mosaic/state/session_storage.dart';
 import 'package:mosaic/state/session_storage_backend.dart';
 
@@ -150,6 +151,30 @@ void main() {
         ),
         (x: 1.0, y: 1.0),
       );
+    });
+  });
+
+  group('RoundTimer helpers', () {
+    test('corrects local clock skew using serverOffset', () {
+      final serverNow = DateTime.utc(2026, 1, 1, 12, 0, 0);
+      // Local device clock is 5 minutes FAST.
+      final localNow = DateTime.utc(2026, 1, 1, 12, 5, 0);
+      final offset = RoundTimer.computeServerOffset(
+        serverNow: serverNow,
+        localNow: localNow,
+      );
+      final endsAt = DateTime.utc(2026, 1, 1, 12, 1, 30);
+      expect(
+        RoundTimer.remaining(
+          endsAt: endsAt,
+          serverOffset: offset,
+          localNow: localNow,
+        ),
+        const Duration(seconds: 90),
+      );
+      expect(RoundTimer.format(const Duration(seconds: 90)), '1:30');
+      expect(RoundTimer.format(const Duration(seconds: 7)), '0:07');
+      expect(RoundTimer.format(const Duration(seconds: -5)), '0:00');
     });
   });
 }

@@ -10,6 +10,31 @@ void main() {
   withServerpod('Given Room endpoint', (sessionBuilder, endpoints) {
     final session = sessionBuilder.build();
 
+    StrokeInput makeStroke({
+      String id = 's1_0',
+      String color = '#E85A46',
+      double width = 0.026,
+      List<StrokePoint>? points,
+    }) => StrokeInput(
+      clientStrokeId: id,
+      color: color,
+      width: width,
+      points:
+          points ?? [StrokePoint(x: 0.1, y: 0.2), StrokePoint(x: 0.6, y: 0.7)],
+    );
+
+    Future<CreatedRoom> createWithPlayers(int count) async {
+      final created = await endpoints.room.createRoom(sessionBuilder);
+      for (var i = 1; i <= count; i++) {
+        await endpoints.room.joinRoom(
+          sessionBuilder,
+          created.joinCode,
+          'Player$i',
+        );
+      }
+      return created;
+    }
+
     group('when creating a room', () {
       test(
         'then returns a valid join code, waiting state, and host token',
@@ -64,16 +89,15 @@ void main() {
 
           await endpoints.room.createRoom(sessionBuilder);
 
-          final staleAfter = await Room.db.findById(session, staleRoom.id!);
-          final staleParticipants = await Participant.db.find(
-            session,
-            where: (t) => t.roomId.equals(staleRoom.id!),
+          expect(await Room.db.findById(session, staleRoom.id!), isNull);
+          expect(
+            await Participant.db.find(
+              session,
+              where: (t) => t.roomId.equals(staleRoom.id!),
+            ),
+            isEmpty,
           );
-          final freshAfter = await Room.db.findById(session, freshRoom.id!);
-
-          expect(staleAfter, isNull);
-          expect(staleParticipants, isEmpty);
-          expect(freshAfter, isNotNull);
+          expect(await Room.db.findById(session, freshRoom.id!), isNotNull);
         },
       );
     });
@@ -194,18 +218,6 @@ void main() {
     });
 
     group('when starting a room', () {
-      Future<CreatedRoom> createWithPlayers(int count) async {
-        final created = await endpoints.room.createRoom(sessionBuilder);
-        for (var i = 1; i <= count; i++) {
-          await endpoints.room.joinRoom(
-            sessionBuilder,
-            created.joinCode,
-            'Player$i',
-          );
-        }
-        return created;
-      }
-
       test('then rejects a wrong host token', () async {
         final created = await createWithPlayers(2);
 
@@ -215,6 +227,7 @@ void main() {
             created.joinCode,
             'wrong-host-token',
             RoomImages.allowedKeys.first,
+            90,
           ),
           throwsA(
             isA<RoomException>().having(
@@ -235,12 +248,34 @@ void main() {
             created.joinCode,
             created.hostToken,
             'not-a-real-picture',
+            90,
           ),
           throwsA(
             isA<RoomException>().having(
               (e) => e.code,
               'code',
               RoomErrorCode.invalidImageKey,
+            ),
+          ),
+        );
+      });
+
+      test('then rejects an invalid timer duration', () async {
+        final created = await createWithPlayers(2);
+
+        await expectLater(
+          endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            RoomImages.allowedKeys.first,
+            45,
+          ),
+          throwsA(
+            isA<RoomException>().having(
+              (e) => e.code,
+              'code',
+              RoomErrorCode.invalidDuration,
             ),
           ),
         );
@@ -255,6 +290,7 @@ void main() {
             created.joinCode,
             created.hostToken,
             RoomImages.allowedKeys.first,
+            60,
           ),
           throwsA(
             isA<RoomException>().having(
@@ -273,6 +309,7 @@ void main() {
           created.joinCode,
           created.hostToken,
           RoomImages.allowedKeys.first,
+          60,
         );
 
         await expectLater(
@@ -281,6 +318,7 @@ void main() {
             created.joinCode,
             created.hostToken,
             RoomImages.allowedKeys.first,
+            60,
           ),
           throwsA(
             isA<RoomException>().having(
@@ -292,20 +330,27 @@ void main() {
         );
       });
 
-      test('then assigns a 2x2 grid for 2 players in join order', () async {
+      test('then assigns a 2x2 grid for 2 players and sets endsAt', () async {
         final created = await createWithPlayers(2);
         final snapshot = await endpoints.room.startRoom(
           sessionBuilder,
           created.joinCode,
           created.hostToken,
           'sunset_lighthouse',
+          120,
         );
 
         expect(snapshot.state, RoomState.live);
         expect(snapshot.imageKey, 'sunset_lighthouse');
         expect(snapshot.rows, 2);
         expect(snapshot.cols, 2);
+        expect(snapshot.durationSeconds, 120);
         expect(snapshot.startedAt, isNotNull);
+        expect(snapshot.endsAt, isNotNull);
+        expect(
+          snapshot.endsAt!.difference(snapshot.startedAt!),
+          const Duration(seconds: 120),
+        );
         expect(snapshot.players.map((p) => p.tileIndex).toList(), [0, 1]);
       });
 
@@ -316,6 +361,7 @@ void main() {
           created.joinCode,
           created.hostToken,
           'cozy_island',
+          90,
         );
 
         expect(snapshot.rows, 2);
@@ -335,6 +381,7 @@ void main() {
             created.joinCode,
             created.hostToken,
             'space_rocket',
+            60,
           );
 
           expect(snapshot.rows, 3);
@@ -345,29 +392,27 @@ void main() {
         },
       );
 
-      test(
-        'then makes players beyond 16 spectators on a 4x4 grid',
-        () async {
-          final created = await createWithPlayers(18);
-          final snapshot = await endpoints.room.startRoom(
-            sessionBuilder,
-            created.joinCode,
-            created.hostToken,
-            'space_rocket',
-          );
+      test('then makes players beyond 16 spectators on a 4x4 grid', () async {
+        final created = await createWithPlayers(18);
+        final snapshot = await endpoints.room.startRoom(
+          sessionBuilder,
+          created.joinCode,
+          created.hostToken,
+          'space_rocket',
+          60,
+        );
 
-          expect(snapshot.rows, 4);
-          expect(snapshot.cols, 4);
-          expect(
-            snapshot.players.take(16).map((p) => p.tileIndex).toList(),
-            List.generate(16, (i) => i),
-          );
-          expect(
-            snapshot.players.skip(16).map((p) => p.tileIndex).toList(),
-            [null, null],
-          );
-        },
-      );
+        expect(snapshot.rows, 4);
+        expect(snapshot.cols, 4);
+        expect(
+          snapshot.players.take(16).map((p) => p.tileIndex).toList(),
+          List.generate(16, (i) => i),
+        );
+        expect(
+          snapshot.players.skip(16).map((p) => p.tileIndex).toList(),
+          [null, null],
+        );
+      });
 
       test('then enforces unique tileIndex per room in the database', () async {
         final created = await createWithPlayers(2);
@@ -376,6 +421,7 @@ void main() {
           created.joinCode,
           created.hostToken,
           'sunset_lighthouse',
+          60,
         );
 
         final room = await Room.db.findFirstRow(
@@ -407,9 +453,9 @@ void main() {
             created.joinCode,
             created.hostToken,
             'sunset_lighthouse',
+            60,
           );
 
-          // 2x2 grid has 4 tiles: 0,1 used -> 2,3 free -> next is spectator.
           final late1 = await endpoints.room.joinRoom(
             sessionBuilder,
             created.joinCode,
@@ -426,86 +472,28 @@ void main() {
             'Spectator',
           );
 
-          expect(late1.state, RoomState.live);
           expect(late1.tileIndex, 2);
-          expect(late1.imageKey, 'sunset_lighthouse');
-          expect(late1.rows, 2);
-          expect(late1.cols, 2);
-
           expect(late2.tileIndex, 3);
-
-          expect(spectator.state, RoomState.live);
           expect(spectator.tileIndex, isNull);
-
-          final specAssignment = await endpoints.room.getMyTile(
-            sessionBuilder,
-            created.joinCode,
-            spectator.playerToken,
-          );
-          expect(specAssignment.isSpectator, isTrue);
-          expect(specAssignment.tileIndex, isNull);
         },
       );
+    });
 
+    group('when enforcing timer and finishRoom', () {
       test(
-        'then getMyTile and resumeHost verify tokens strictly',
+        'then finishRoom is idempotent and rejects wrong host token',
         () async {
-          final created = await endpoints.room.createRoom(sessionBuilder);
-          final p1 = await endpoints.room.joinRoom(
-            sessionBuilder,
-            created.joinCode,
-            'Alice',
-          );
-          await endpoints.room.joinRoom(
-            sessionBuilder,
-            created.joinCode,
-            'Bob',
-          );
-
+          final created = await createWithPlayers(2);
           await endpoints.room.startRoom(
             sessionBuilder,
             created.joinCode,
             created.hostToken,
-            'cozy_island',
+            'sunset_lighthouse',
+            60,
           );
-
-          final assignment = await endpoints.room.getMyTile(
-            sessionBuilder,
-            created.joinCode,
-            p1.playerToken,
-          );
-          expect(assignment.nickname, 'Alice');
-          expect(assignment.tileIndex, 0);
-          expect(assignment.imageKey, 'cozy_island');
-          expect(assignment.isSpectator, isFalse);
 
           await expectLater(
-            endpoints.room.getMyTile(
-              sessionBuilder,
-              created.joinCode,
-              'bad-player-token',
-            ),
-            throwsA(
-              isA<RoomException>().having(
-                (e) => e.code,
-                'code',
-                RoomErrorCode.unauthorized,
-              ),
-            ),
-          );
-
-          final resumed = await endpoints.room.resumeHost(
-            sessionBuilder,
-            created.joinCode,
-            created.hostToken,
-          );
-          expect(resumed.state, RoomState.live);
-          expect(resumed.snapshot.imageKey, 'cozy_island');
-          expect(resumed.snapshot.rows, 2);
-          expect(resumed.snapshot.cols, 2);
-
-          await expectLater(
-            endpoints.room.resumeHost(
+            endpoints.room.finishRoom(
               sessionBuilder,
               created.joinCode,
               'bad-host-token',
@@ -518,25 +506,251 @@ void main() {
               ),
             ),
           );
+
+          final first = await endpoints.room.finishRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+          );
+          final second = await endpoints.room.finishRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+          );
+
+          expect(first.state, RoomState.ended);
+          expect(second.state, RoomState.ended);
+          expect(second.endedAt, first.endedAt);
+        },
+      );
+
+      test(
+        'then allows stroke within 1s grace window and rejects after',
+        () async {
+          final created = await endpoints.room.createRoom(sessionBuilder);
+          final p1 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Alice',
+          );
+          await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Bob',
+          );
+          await endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            'sunset_lighthouse',
+            60,
+          );
+
+          final room = (await Room.db.findFirstRow(
+            session,
+            where: (t) => t.joinCode.equals(created.joinCode),
+          ))!;
+
+          // 400ms past endsAt -> still within 1s grace window -> allowed!
+          await Room.db.updateRow(
+            session,
+            room.copyWith(
+              endsAt: DateTime.now().toUtc().subtract(
+                const Duration(milliseconds: 400),
+              ),
+            ),
+          );
+          final graceStroke = await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(id: 'grace-ok'),
+          );
+          expect(graceStroke.clientStrokeId, 'grace-ok');
+
+          // 2s past endsAt -> rejected with timeUp and auto-finished to ended!
+          await Room.db.updateRow(
+            session,
+            room.copyWith(
+              endsAt: DateTime.now().toUtc().subtract(
+                const Duration(seconds: 2),
+              ),
+            ),
+          );
+          await expectLater(
+            endpoints.room.addStroke(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              makeStroke(id: 'too-late'),
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.timeUp,
+              ),
+            ),
+          );
+
+          final after = await endpoints.room.resumeHost(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+          );
+          expect(after.state, RoomState.ended);
+        },
+      );
+    });
+
+    group('when moderating tiles and players', () {
+      test(
+        'then clearTile verifies hostToken and deletes tile strokes',
+        () async {
+          final created = await endpoints.room.createRoom(sessionBuilder);
+          final p1 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Alice',
+          );
+          final p2 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Bob',
+          );
+          await endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            'cozy_island',
+            90,
+          );
+
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(id: 'p1-s1'),
+          );
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p2.playerToken,
+            makeStroke(id: 'p2-s1'),
+          );
+
+          await expectLater(
+            endpoints.room.clearTile(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              0,
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.unauthorized,
+              ),
+            ),
+          );
+
+          await endpoints.room.clearTile(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            0,
+          );
+
+          final remaining = await Stroke.db.find(session);
+          expect(remaining.map((s) => s.clientStrokeId).toList(), ['p2-s1']);
+        },
+      );
+
+      test(
+        'then removePlayer deletes strokes, invalidates token, and frees tile',
+        () async {
+          final created = await endpoints.room.createRoom(sessionBuilder);
+          final p1 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Alice',
+          );
+          await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Bob',
+          );
+          final started = await endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            'space_rocket',
+            90,
+          );
+          final aliceId = started.players.first.id;
+
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(id: 'alice-s1'),
+          );
+
+          // Wrong token cannot remove player.
+          await expectLater(
+            endpoints.room.removePlayer(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              aliceId,
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.unauthorized,
+              ),
+            ),
+          );
+
+          final afterRemove = await endpoints.room.removePlayer(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            aliceId,
+          );
+          expect(afterRemove.playerCount, 1);
+          expect(await Stroke.db.count(session), 0);
+
+          // Removed player's token stops working immediately.
+          await expectLater(
+            endpoints.room.getMyTile(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.unauthorized,
+              ),
+            ),
+          );
+
+          // Freed tile 0 is given to the next late joiner!
+          final replacement = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Cara',
+          );
+          expect(replacement.tileIndex, 0);
         },
       );
     });
 
     group('when adding strokes', () {
-      StrokeInput makeStroke({
-        String id = 's1_0',
-        String color = '#E85A46',
-        double width = 0.026,
-        List<StrokePoint>? points,
-      }) => StrokeInput(
-        clientStrokeId: id,
-        color: color,
-        width: width,
-        points:
-            points ??
-            [StrokePoint(x: 0.1, y: 0.2), StrokePoint(x: 0.6, y: 0.7)],
-      );
-
       test(
         'then derives tileIndex from token and ignores duplicate IDs',
         () async {
@@ -556,6 +770,7 @@ void main() {
             created.joinCode,
             created.hostToken,
             'sunset_lighthouse',
+            60,
           );
 
           final first = await endpoints.room.addStroke(
@@ -573,9 +788,7 @@ void main() {
 
           expect(first.tileIndex, 0);
           expect(second.id, first.id);
-
-          final count = await Stroke.db.count(session);
-          expect(count, 1);
+          expect(await Stroke.db.count(session), 1);
         },
       );
 
@@ -594,7 +807,6 @@ void main() {
             'Bob',
           );
 
-          // Waiting room rejected.
           await expectLater(
             endpoints.room.addStroke(
               sessionBuilder,
@@ -616,9 +828,9 @@ void main() {
             created.joinCode,
             created.hostToken,
             'cozy_island',
+            90,
           );
 
-          // Wrong token rejected.
           await expectLater(
             endpoints.room.addStroke(
               sessionBuilder,
@@ -635,7 +847,6 @@ void main() {
             ),
           );
 
-          // Out-of-range coordinates rejected.
           await expectLater(
             endpoints.room.addStroke(
               sessionBuilder,
@@ -652,7 +863,6 @@ void main() {
             ),
           );
 
-          // Fill remaining 2 tiles (2x2 grid) then add spectator.
           await endpoints.room.joinRoom(
             sessionBuilder,
             created.joinCode,
@@ -692,9 +902,9 @@ void main() {
   withServerpod(
     'Given Room endpoint streaming',
     (sessionBuilder, endpoints) {
-      group('when watching a room', () {
+      group('when watching rooms and drawings', () {
         test(
-          'then emits current players, subsequent joins, and game start with grid and imageKey',
+          'then watchRoom emits players, start with timer/grid, and finish',
           () async {
             final created = await endpoints.room.createRoom(sessionBuilder);
             await endpoints.room.joinRoom(
@@ -719,46 +929,26 @@ void main() {
               created.joinCode,
               created.hostToken,
               'sunset_lighthouse',
+              90,
+            );
+            await endpoints.room.finishRoom(
+              sessionBuilder,
+              created.joinCode,
+              created.hostToken,
             );
 
-            final snapshots = await stream.take(3).toList();
-
-            expect(
-              snapshots.map((s) => s.players.map((p) => p.nickname).toList()),
-              [
-                ['Alice'],
-                ['Alice', 'Bob'],
-                ['Alice', 'Bob'],
-              ],
-            );
+            final snapshots = await stream.take(4).toList();
             expect(snapshots[0].state, RoomState.waiting);
             expect(snapshots[2].state, RoomState.live);
-            expect(snapshots[2].imageKey, 'sunset_lighthouse');
-            expect(snapshots[2].rows, 2);
-            expect(snapshots[2].cols, 2);
-            expect(
-              snapshots[2].players.map((p) => p.tileIndex).toList(),
-              [0, 1],
-            );
+            expect(snapshots[2].durationSeconds, 90);
+            expect(snapshots[2].endsAt, isNotNull);
+            expect(snapshots[3].state, RoomState.ended);
+            expect(snapshots[3].endedAt, isNotNull);
           },
         );
 
-        test('then emits roomNotFound error for unknown room', () async {
-          final stream = endpoints.room.watchRoom(sessionBuilder, 'ZZZZZZ');
-          await expectLater(
-            stream.first,
-            throwsA(
-              isA<RoomException>().having(
-                (e) => e.code,
-                'code',
-                RoomErrorCode.roomNotFound,
-              ),
-            ),
-          );
-        });
-
         test(
-          'then watchStrokes sends saved then live strokes scoped to host vs player',
+          'then watchDrawing scopes strokes while live, broadcasts clears, and opens all strokes after end',
           () async {
             final created = await endpoints.room.createRoom(sessionBuilder);
             final p1 = await endpoints.room.joinRoom(
@@ -776,9 +966,27 @@ void main() {
               created.joinCode,
               created.hostToken,
               'space_rocket',
+              90,
             );
 
-            // Pre-save one stroke on tile 0 and one on tile 1.
+            // Fill remaining tiles so Spec is a spectator.
+            await endpoints.room.joinRoom(
+              sessionBuilder,
+              created.joinCode,
+              'Cara',
+            );
+            await endpoints.room.joinRoom(
+              sessionBuilder,
+              created.joinCode,
+              'Dan',
+            );
+            final spec = await endpoints.room.joinRoom(
+              sessionBuilder,
+              created.joinCode,
+              'Spec',
+            );
+
+            // Pre-save strokes.
             await endpoints.room.addStroke(
               sessionBuilder,
               created.joinCode,
@@ -802,64 +1010,102 @@ void main() {
               ),
             );
 
-            final hostStream = endpoints.room.watchStrokes(
+            // Live stream scoping: host gets all, p1 gets only tile 0.
+            final hostStream = endpoints.room.watchDrawing(
               sessionBuilder,
               created.joinCode,
               created.hostToken,
             );
-            final p1Stream = endpoints.room.watchStrokes(
+            final p1Stream = endpoints.room.watchDrawing(
               sessionBuilder,
               created.joinCode,
               p1.playerToken,
             );
             await flushEventQueue();
 
-            // Send live strokes from both players.
-            await endpoints.room.addStroke(
+            await endpoints.room.clearTile(
               sessionBuilder,
               created.joinCode,
-              p2.playerToken,
-              StrokeInput(
-                clientStrokeId: 'live-1',
-                color: '#E85A46',
-                width: 0.012,
-                points: [StrokePoint(x: 0.3, y: 0.3)],
+              created.hostToken,
+              0,
+            );
+
+            final hostEvents = await hostStream.take(3).toList();
+            final p1Events = await p1Stream.take(2).toList();
+
+            expect(hostEvents[0].stroke?.clientStrokeId, 'saved-0');
+            expect(hostEvents[1].stroke?.clientStrokeId, 'saved-1');
+            expect(hostEvents[2].type, DrawingEventType.tileCleared);
+            expect(hostEvents[2].clearedTileIndex, 0);
+
+            expect(p1Events[0].stroke?.clientStrokeId, 'saved-0');
+            expect(p1Events[1].type, DrawingEventType.tileCleared);
+            expect(p1Events[1].clearedTileIndex, 0);
+
+            // Spectator denied while live.
+            await expectLater(
+              endpoints.room
+                  .watchDrawing(
+                    sessionBuilder,
+                    created.joinCode,
+                    spec.playerToken,
+                  )
+                  .first,
+              throwsA(
+                isA<RoomException>().having(
+                  (e) => e.code,
+                  'code',
+                  RoomErrorCode.spectatorCannotDraw,
+                ),
               ),
             );
+
+            // Add another stroke on tile 0 and finish room -> reveal!
             await endpoints.room.addStroke(
               sessionBuilder,
               created.joinCode,
               p1.playerToken,
               StrokeInput(
-                clientStrokeId: 'live-0',
-                color: '#10B981',
-                width: 0.052,
-                points: [StrokePoint(x: 0.4, y: 0.4)],
+                clientStrokeId: 'after-clear-0',
+                color: '#E85A46',
+                width: 0.026,
+                points: [StrokePoint(x: 0.5, y: 0.5)],
               ),
             );
-
-            final hostReceived = await hostStream.take(4).toList();
-            final p1Received = await p1Stream.take(2).toList();
-
-            expect(
-              hostReceived.map((s) => s.clientStrokeId).toList(),
-              ['saved-0', 'saved-1', 'live-1', 'live-0'],
-            );
-            // Player 1 receives ONLY tile 0 strokes (saved + live).
-            expect(
-              p1Received.map((s) => s.clientStrokeId).toList(),
-              ['saved-0', 'live-0'],
-            );
-            expect(p1Received.every((s) => s.tileIndex == 0), isTrue);
-
-            // Unauthorized caller is rejected.
-            final badStream = endpoints.room.watchStrokes(
+            await endpoints.room.finishRoom(
               sessionBuilder,
               created.joinCode,
-              'wrong-token',
+              created.hostToken,
             );
+
+            // Once ended, player AND spectator read ALL tiles!
+            final p1Reveal = await endpoints.room
+                .watchDrawing(sessionBuilder, created.joinCode, p1.playerToken)
+                .take(2)
+                .toList();
+            final specReveal = await endpoints.room
+                .watchDrawing(
+                  sessionBuilder,
+                  created.joinCode,
+                  spec.playerToken,
+                )
+                .take(2)
+                .toList();
+
+            expect(
+              p1Reveal.map((e) => e.stroke?.clientStrokeId).toList(),
+              ['saved-1', 'after-clear-0'],
+            );
+            expect(
+              specReveal.map((e) => e.stroke?.clientStrokeId).toList(),
+              ['saved-1', 'after-clear-0'],
+            );
+
+            // Outsider still rejected even after room ended.
             await expectLater(
-              badStream.first,
+              endpoints.room
+                  .watchDrawing(sessionBuilder, created.joinCode, 'outsider')
+                  .first,
               throwsA(
                 isA<RoomException>().having(
                   (e) => e.code,

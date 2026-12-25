@@ -18,9 +18,12 @@ greeting:
 room:
   - createRoom:
   - startRoom:
+  - finishRoom:
+  - clearTile:
+  - removePlayer:
   - resumeHost:
   - joinRoom:
   - getMyTile:
   - watchRoom:
   - addStroke:
-  - watchStrokes:
+  - watchDrawing:

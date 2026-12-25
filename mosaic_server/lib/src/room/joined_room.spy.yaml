@@ -9,3 +9,7 @@ fields:
   rows: int?
   cols: int?
   tileIndex: int?
+  durationSeconds: int?
+  endsAt: DateTime?
+  endedAt: DateTime?
+  serverNow: DateTime

@@ -6,6 +6,7 @@ import 'package:mosaic_client/mosaic_client.dart';
 
 import '../client.dart' as app_client;
 import '../config/app_config.dart';
+import '../config/round_timer.dart';
 import '../widgets/mosaic_surface.dart';
 
 /// Provides loaded runtime configuration (API URL + QR join base URL).
@@ -14,11 +15,13 @@ final appConfigProvider = Provider<AppConfig>((ref) => app_client.appConfig);
 /// Provides the initialized Serverpod RPC client.
 final serverClientProvider = Provider<Client>((ref) => app_client.client);
 
-/// Holds live lobby stream state including reconnect status and preserved data.
+/// Holds live lobby stream state including reconnect status, preserved data,
+/// and the latest server-to-local clock offset.
 class LobbyState {
   final String joinCode;
   final LobbyStatusKind status;
   final RoomSnapshot? snapshot;
+  final Duration serverOffset;
   final String? errorMessage;
   final int reconnectAttempt;
   final bool isFatalError;
@@ -27,6 +30,7 @@ class LobbyState {
     required this.joinCode,
     this.status = LobbyStatusKind.connecting,
     this.snapshot,
+    this.serverOffset = Duration.zero,
     this.errorMessage,
     this.reconnectAttempt = 0,
     this.isFatalError = false,
@@ -38,6 +42,7 @@ class LobbyState {
   LobbyState copyWith({
     LobbyStatusKind? status,
     RoomSnapshot? snapshot,
+    Duration? serverOffset,
     String? errorMessage,
     bool clearError = false,
     int? reconnectAttempt,
@@ -47,6 +52,7 @@ class LobbyState {
       joinCode: joinCode,
       status: status ?? this.status,
       snapshot: snapshot ?? this.snapshot,
+      serverOffset: serverOffset ?? this.serverOffset,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       reconnectAttempt: reconnectAttempt ?? this.reconnectAttempt,
       isFatalError: isFatalError ?? this.isFatalError,
@@ -107,6 +113,9 @@ class LobbyNotifier extends Notifier<LobbyState> {
         state = state.copyWith(
           status: LobbyStatusKind.live,
           snapshot: snapshot,
+          serverOffset: RoundTimer.computeServerOffset(
+            serverNow: snapshot.serverNow,
+          ),
           clearError: true,
           reconnectAttempt: 0,
           isFatalError: false,

@@ -24,7 +24,10 @@ enum RoomErrorCode implements _isc.SerializableModel {
   invalidImageKey,
   notEnoughPlayers,
   invalidStroke,
-  spectatorCannotDraw;
+  spectatorCannotDraw,
+  invalidDuration,
+  timeUp,
+  invalidTile;
 
   static RoomErrorCode fromJson(String name) {
     switch (name) {
@@ -52,6 +55,12 @@ enum RoomErrorCode implements _isc.SerializableModel {
         return RoomErrorCode.invalidStroke;
       case 'spectatorCannotDraw':
         return RoomErrorCode.spectatorCannotDraw;
+      case 'invalidDuration':
+        return RoomErrorCode.invalidDuration;
+      case 'timeUp':
+        return RoomErrorCode.timeUp;
+      case 'invalidTile':
+        return RoomErrorCode.invalidTile;
       default:
         throw ArgumentError(
           'Value "$name" cannot be converted to "RoomErrorCode"',

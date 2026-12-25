@@ -411,6 +411,11 @@ class Endpoints extends _is.EndpointDispatch {
               type: _is.getType<String>(),
               nullable: false,
             ),
+            'durationSeconds': _is.ParameterDescription(
+              name: 'durationSeconds',
+              type: _is.getType<int>(),
+              nullable: false,
+            ),
           },
           call:
               (
@@ -422,6 +427,94 @@ class Endpoints extends _is.EndpointDispatch {
                     params['code'],
                     params['hostToken'],
                     params['imageKey'],
+                    params['durationSeconds'],
+                  ),
+        ),
+        'finishRoom': _is.MethodConnector(
+          name: 'finishRoom',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'hostToken': _is.ParameterDescription(
+              name: 'hostToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).finishRoom(
+                    session,
+                    params['code'],
+                    params['hostToken'],
+                  ),
+        ),
+        'clearTile': _is.MethodConnector(
+          name: 'clearTile',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'hostToken': _is.ParameterDescription(
+              name: 'hostToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'tileIndex': _is.ParameterDescription(
+              name: 'tileIndex',
+              type: _is.getType<int>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).clearTile(
+                    session,
+                    params['code'],
+                    params['hostToken'],
+                    params['tileIndex'],
+                  ),
+        ),
+        'removePlayer': _is.MethodConnector(
+          name: 'removePlayer',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'hostToken': _is.ParameterDescription(
+              name: 'hostToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'participantId': _is.ParameterDescription(
+              name: 'participantId',
+              type: _is.getType<int>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).removePlayer(
+                    session,
+                    params['code'],
+                    params['hostToken'],
+                    params['participantId'],
                   ),
         ),
         'resumeHost': _is.MethodConnector(
@@ -550,8 +643,8 @@ class Endpoints extends _is.EndpointDispatch {
                 params['code'],
               ),
         ),
-        'watchStrokes': _is.MethodStreamConnector(
-          name: 'watchStrokes',
+        'watchDrawing': _is.MethodStreamConnector(
+          name: 'watchDrawing',
           params: {
             'code': _is.ParameterDescription(
               name: 'code',
@@ -571,7 +664,7 @@ class Endpoints extends _is.EndpointDispatch {
                 _is.Session session,
                 Map<String, dynamic> params,
                 Map<String, Stream> streamParams,
-              ) => (endpoints['room'] as _i2wguerc.RoomEndpoint).watchStrokes(
+              ) => (endpoints['room'] as _i2wguerc.RoomEndpoint).watchDrawing(
                 session,
                 params['code'],
                 params['token'],

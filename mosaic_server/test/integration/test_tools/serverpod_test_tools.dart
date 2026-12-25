@@ -17,6 +17,8 @@ import 'package:mosaic_server/src/generated/greetings/greeting.dart'
     as _ihzar4rg;
 import 'package:mosaic_server/src/generated/room/created_room.dart'
     as _i8h9meha;
+import 'package:mosaic_server/src/generated/room/drawing_event.dart'
+    as _ihjv4ebx;
 import 'package:mosaic_server/src/generated/room/host_room_session.dart'
     as _iqapod2n;
 import 'package:mosaic_server/src/generated/room/joined_room.dart' as _il8kzb73;
@@ -739,6 +741,7 @@ class _RoomEndpoint {
     String code,
     String hostToken,
     String imageKey,
+    int durationSeconds,
   ) async {
     return _ist.callAwaitableFunctionAndHandleExceptions(() async {
       var _localUniqueSession =
@@ -755,6 +758,116 @@ class _RoomEndpoint {
             'code': code,
             'hostToken': hostToken,
             'imageKey': imageKey,
+            'durationSeconds': durationSeconds,
+          }),
+          serializationManager: _serializationManager,
+        );
+        var _localReturnValue =
+            await (_localCallContext.method.call(
+                  _localUniqueSession,
+                  _localCallContext.arguments,
+                )
+                as _ida.Future<_ihwpoi6s.RoomSnapshot>);
+        return _localReturnValue;
+      } finally {
+        await _localUniqueSession.close();
+      }
+    });
+  }
+
+  _ida.Future<_ihwpoi6s.RoomSnapshot> finishRoom(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String hostToken,
+  ) async {
+    return _ist.callAwaitableFunctionAndHandleExceptions(() async {
+      var _localUniqueSession =
+          (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+            endpoint: 'room',
+            method: 'finishRoom',
+          );
+      try {
+        var _localCallContext = await _endpointDispatch.getMethodCallContext(
+          createSessionCallback: (_) => _localUniqueSession,
+          endpointPath: 'room',
+          methodName: 'finishRoom',
+          parameters: _ist.testObjectToJson({
+            'code': code,
+            'hostToken': hostToken,
+          }),
+          serializationManager: _serializationManager,
+        );
+        var _localReturnValue =
+            await (_localCallContext.method.call(
+                  _localUniqueSession,
+                  _localCallContext.arguments,
+                )
+                as _ida.Future<_ihwpoi6s.RoomSnapshot>);
+        return _localReturnValue;
+      } finally {
+        await _localUniqueSession.close();
+      }
+    });
+  }
+
+  _ida.Future<void> clearTile(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String hostToken,
+    int tileIndex,
+  ) async {
+    return _ist.callAwaitableFunctionAndHandleExceptions(() async {
+      var _localUniqueSession =
+          (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+            endpoint: 'room',
+            method: 'clearTile',
+          );
+      try {
+        var _localCallContext = await _endpointDispatch.getMethodCallContext(
+          createSessionCallback: (_) => _localUniqueSession,
+          endpointPath: 'room',
+          methodName: 'clearTile',
+          parameters: _ist.testObjectToJson({
+            'code': code,
+            'hostToken': hostToken,
+            'tileIndex': tileIndex,
+          }),
+          serializationManager: _serializationManager,
+        );
+        var _localReturnValue =
+            await (_localCallContext.method.call(
+                  _localUniqueSession,
+                  _localCallContext.arguments,
+                )
+                as _ida.Future<void>);
+        return _localReturnValue;
+      } finally {
+        await _localUniqueSession.close();
+      }
+    });
+  }
+
+  _ida.Future<_ihwpoi6s.RoomSnapshot> removePlayer(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String hostToken,
+    int participantId,
+  ) async {
+    return _ist.callAwaitableFunctionAndHandleExceptions(() async {
+      var _localUniqueSession =
+          (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+            endpoint: 'room',
+            method: 'removePlayer',
+          );
+      try {
+        var _localCallContext = await _endpointDispatch.getMethodCallContext(
+          createSessionCallback: (_) => _localUniqueSession,
+          endpointPath: 'room',
+          methodName: 'removePlayer',
+          parameters: _ist.testObjectToJson({
+            'code': code,
+            'hostToken': hostToken,
+            'participantId': participantId,
           }),
           serializationManager: _serializationManager,
         );
@@ -946,25 +1059,25 @@ class _RoomEndpoint {
     });
   }
 
-  _ida.Stream<_i8z01iq3.PublicStroke> watchStrokes(
+  _ida.Stream<_ihjv4ebx.DrawingEvent> watchDrawing(
     _ist.TestSessionBuilder sessionBuilder,
     String code,
     String token,
   ) {
     var _localTestStreamManager =
-        _ist.TestStreamManager<_i8z01iq3.PublicStroke>();
+        _ist.TestStreamManager<_ihjv4ebx.DrawingEvent>();
     _ist.callStreamFunctionAndHandleExceptions(
       () async {
         var _localUniqueSession =
             (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
               endpoint: 'room',
-              method: 'watchStrokes',
+              method: 'watchDrawing',
             );
         var _localCallContext = await _endpointDispatch
             .getMethodStreamCallContext(
               createSessionCallback: (_) => _localUniqueSession,
               endpointPath: 'room',
-              methodName: 'watchStrokes',
+              methodName: 'watchDrawing',
               arguments: {
                 'code': code,
                 'token': token,

@@ -25,6 +25,10 @@ abstract class PlayerAssignment
     this.cols,
     this.tileIndex,
     required this.isSpectator,
+    this.durationSeconds,
+    this.endsAt,
+    this.endedAt,
+    required this.serverNow,
   });
 
   factory PlayerAssignment({
@@ -37,6 +41,10 @@ abstract class PlayerAssignment
     int? cols,
     int? tileIndex,
     required bool isSpectator,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
+    required DateTime serverNow,
   }) = _PlayerAssignmentImpl;
 
   factory PlayerAssignment.fromJson(Map<String, dynamic> jsonSerialization) {
@@ -55,6 +63,16 @@ abstract class PlayerAssignment
       tileIndex: jsonSerialization['tileIndex'] as int?,
       isSpectator: _is.BoolJsonExtension.fromJson(
         jsonSerialization['isSpectator'],
+      ),
+      durationSeconds: jsonSerialization['durationSeconds'] as int?,
+      endsAt: jsonSerialization['endsAt'] == null
+          ? null
+          : _is.DateTimeJsonExtension.fromJson(jsonSerialization['endsAt']),
+      endedAt: jsonSerialization['endedAt'] == null
+          ? null
+          : _is.DateTimeJsonExtension.fromJson(jsonSerialization['endedAt']),
+      serverNow: _is.DateTimeJsonExtension.fromJson(
+        jsonSerialization['serverNow'],
       ),
     );
   }
@@ -77,6 +95,14 @@ abstract class PlayerAssignment
 
   bool isSpectator;
 
+  int? durationSeconds;
+
+  DateTime? endsAt;
+
+  DateTime? endedAt;
+
+  DateTime serverNow;
+
   /// Returns a shallow copy of this [PlayerAssignment]
   /// with some or all fields replaced by the given arguments.
   @_is.useResult
@@ -90,6 +116,10 @@ abstract class PlayerAssignment
     int? cols,
     int? tileIndex,
     bool? isSpectator,
+    int? durationSeconds,
+    DateTime? endsAt = const _is.$UndefinedDateTime(),
+    DateTime? endedAt = const _is.$UndefinedDateTime(),
+    DateTime? serverNow,
   });
   @override
   Map<String, dynamic> toJson() {
@@ -104,6 +134,10 @@ abstract class PlayerAssignment
       if (cols != null) 'cols': cols,
       if (tileIndex != null) 'tileIndex': tileIndex,
       'isSpectator': isSpectator,
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
+      'serverNow': serverNow.toJson(),
     };
   }
 
@@ -120,6 +154,10 @@ abstract class PlayerAssignment
       if (cols != null) 'cols': cols,
       if (tileIndex != null) 'tileIndex': tileIndex,
       'isSpectator': isSpectator,
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
+      'serverNow': serverNow.toJson(),
     };
   }
 
@@ -142,6 +180,10 @@ class _PlayerAssignmentImpl extends PlayerAssignment {
     int? cols,
     int? tileIndex,
     required bool isSpectator,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
+    required DateTime serverNow,
   }) : super._(
          joinCode: joinCode,
          state: state,
@@ -152,6 +194,10 @@ class _PlayerAssignmentImpl extends PlayerAssignment {
          cols: cols,
          tileIndex: tileIndex,
          isSpectator: isSpectator,
+         durationSeconds: durationSeconds,
+         endsAt: endsAt,
+         endedAt: endedAt,
+         serverNow: serverNow,
        );
 
   /// Returns a shallow copy of this [PlayerAssignment]
@@ -168,6 +214,10 @@ class _PlayerAssignmentImpl extends PlayerAssignment {
     Object? cols = _Undefined,
     Object? tileIndex = _Undefined,
     bool? isSpectator,
+    Object? durationSeconds = _Undefined,
+    DateTime? endsAt = const _is.$UndefinedDateTime(),
+    DateTime? endedAt = const _is.$UndefinedDateTime(),
+    DateTime? serverNow,
   }) {
     return PlayerAssignment(
       joinCode: joinCode ?? this.joinCode,
@@ -179,6 +229,12 @@ class _PlayerAssignmentImpl extends PlayerAssignment {
       cols: cols is int? ? cols : this.cols,
       tileIndex: tileIndex is int? ? tileIndex : this.tileIndex,
       isSpectator: isSpectator ?? this.isSpectator,
+      durationSeconds: durationSeconds is int?
+          ? durationSeconds
+          : this.durationSeconds,
+      endsAt: endsAt is _is.UndefinedSentinel ? this.endsAt : endsAt,
+      endedAt: endedAt is _is.UndefinedSentinel ? this.endedAt : endedAt,
+      serverNow: serverNow ?? this.serverNow,
     );
   }
 }

@@ -15,6 +15,8 @@ import 'package:http/http.dart' as _i85jenna;
 import 'package:mosaic_client/src/protocol/greetings/greeting.dart'
     as _idb276o3;
 import 'package:mosaic_client/src/protocol/room/created_room.dart' as _inbb4ie0;
+import 'package:mosaic_client/src/protocol/room/drawing_event.dart'
+    as _i3qr2hbi;
 import 'package:mosaic_client/src/protocol/room/host_room_session.dart'
     as _iazoli9l;
 import 'package:mosaic_client/src/protocol/room/joined_room.dart' as _ihhzr6l9;
@@ -382,8 +384,9 @@ class EndpointGreeting extends _isc.EndpointRef {
 }
 
 /// Manages same-room party game lobbies: creating rooms, joining (including
-/// late joining), starting the game with grid/tile assignment, token-verified
-/// tile lookup, host recovery, and live lobby streaming without exposing tokens.
+/// late joining), starting with a picture + countdown timer, live drawing,
+/// reveal/ending (lazy auto-finish without future calls), and host moderation
+/// without exposing tokens.
 /// {@category Endpoint}
 class EndpointRoom extends _isc.EndpointRef {
   EndpointRoom(_isc.EndpointCaller caller) : super(caller);
@@ -400,16 +403,13 @@ class EndpointRoom extends _isc.EndpointRef {
         {},
       );
 
-  /// Verifies [hostToken] and starts a waiting room with [imageKey].
-  ///
-  /// Runs in a single transaction with a locked `Room` row, picks the smallest
-  /// grid that fits (2x2, 2x3, 3x3, 3x4, or 4x4), assigns tile indices in join
-  /// order (left-to-right, top-to-bottom), leaves players beyond 16 as
-  /// spectators (`tileIndex = null`), and notifies watchers after commit.
+  /// Verifies [hostToken] and starts a waiting room with [imageKey] and a
+  /// round timer of [durationSeconds] (60, 90, or 120).
   _ida.Future<_ilbmxmz7.RoomSnapshot> startRoom(
     String code,
     String hostToken,
     String imageKey,
+    int durationSeconds,
   ) => caller.callServerEndpoint<_ilbmxmz7.RoomSnapshot>(
     'room',
     'startRoom',
@@ -417,11 +417,59 @@ class EndpointRoom extends _isc.EndpointRef {
       'code': code,
       'hostToken': hostToken,
       'imageKey': imageKey,
+      'durationSeconds': durationSeconds,
     },
   );
 
-  /// Verifies [hostToken] so a refreshed host browser restores the lobby or
-  /// game screen without exposing tokens in snapshots.
+  /// Verifies [hostToken] and ends a live room (for timer expiry or "End now").
+  /// Safe to call multiple times: if already ended, returns the current state.
+  _ida.Future<_ilbmxmz7.RoomSnapshot> finishRoom(
+    String code,
+    String hostToken,
+  ) => caller.callServerEndpoint<_ilbmxmz7.RoomSnapshot>(
+    'room',
+    'finishRoom',
+    {
+      'code': code,
+      'hostToken': hostToken,
+    },
+  );
+
+  /// Verifies [hostToken], deletes all strokes on [tileIndex], and notifies
+  /// watchers live so both host and player clear the tile.
+  _ida.Future<void> clearTile(
+    String code,
+    String hostToken,
+    int tileIndex,
+  ) => caller.callServerEndpoint<void>(
+    'room',
+    'clearTile',
+    {
+      'code': code,
+      'hostToken': hostToken,
+      'tileIndex': tileIndex,
+    },
+  );
+
+  /// Verifies [hostToken], removes a participant (cascade-deleting their
+  /// strokes so their token stops working immediately and their tile becomes
+  /// free), and broadcasts updated room + drawing events.
+  _ida.Future<_ilbmxmz7.RoomSnapshot> removePlayer(
+    String code,
+    String hostToken,
+    int participantId,
+  ) => caller.callServerEndpoint<_ilbmxmz7.RoomSnapshot>(
+    'room',
+    'removePlayer',
+    {
+      'code': code,
+      'hostToken': hostToken,
+      'participantId': participantId,
+    },
+  );
+
+  /// Verifies [hostToken] so a refreshed host browser restores the lobby, game,
+  /// or reveal screen without exposing tokens.
   _ida.Future<_iazoli9l.HostRoomSession> resumeHost(
     String code,
     String hostToken,
@@ -437,7 +485,7 @@ class EndpointRoom extends _isc.EndpointRef {
   /// Validates input, adds a participant to a waiting or live room (assigning
   /// the first free tile to late joiners when available, else spectator),
   /// broadcasts the updated token-free snapshot, and returns the player's own
-  /// token. Ended rooms still reject joins.
+  /// token. Ended rooms reject joins.
   _ida.Future<_ihhzr6l9.JoinedRoom> joinRoom(
     String code,
     String nickname,
@@ -451,7 +499,7 @@ class EndpointRoom extends _isc.EndpointRef {
   );
 
   /// Verifies [playerToken] for [code] and returns only that player's own
-  /// assignment (tile index or spectator status), never exposing any token.
+  /// assignment (tile index, spectator status, and timer metadata).
   _ida.Future<_iiuu9mw7.PlayerAssignment> getMyTile(
     String code,
     String playerToken,
@@ -464,10 +512,9 @@ class EndpointRoom extends _isc.EndpointRef {
     },
   );
 
-  /// Streams the current lobby state first (including `state`, `rows`, `cols`,
-  /// `imageKey`, `startedAt`, and each player's `tileIndex`) and then every
-  /// subsequent change, subscribing BEFORE the initial database read so no
-  /// events are missed.
+  /// Streams the current lobby state first (including `state`, timer fields,
+  /// `serverNow`, grid, `imageKey`, and each player's `tileIndex`) and then
+  /// every subsequent change without missing events.
   _ida.Stream<_ilbmxmz7.RoomSnapshot> watchRoom(String code) =>
       caller.callStreamingServerEndpoint<
         _ida.Stream<_ilbmxmz7.RoomSnapshot>,
@@ -480,7 +527,7 @@ class EndpointRoom extends _isc.EndpointRef {
       );
 
   /// Validates and persists a drawing stroke for the verified player's own
-  /// tile, ignoring duplicate `clientStrokeId` values, then broadcasts it live.
+  /// tile, enforcing the `endsAt + 1s` timer limit and ignoring duplicates.
   _ida.Future<_ianc6brx.PublicStroke> addStroke(
     String code,
     String playerToken,
@@ -495,19 +542,23 @@ class EndpointRoom extends _isc.EndpointRef {
     },
   );
 
-  /// Streams saved strokes first and then every new stroke live without
-  /// missing events. Host receives all tiles; a player receives only their own
-  /// tile; spectators and unauthorized callers are rejected.
-  _ida.Stream<_ianc6brx.PublicStroke> watchStrokes(
+  /// Streams saved strokes first and then live `DrawingEvent`s (`stroke` and
+  /// `tileCleared`) without missing events.
+  ///
+  /// - While `waiting`/`live`: host sees all tiles; players see only their own
+  ///   tile; spectators and outsiders are rejected.
+  /// - Once `ended` (reveal): host, players, and spectators of that room may
+  ///   read all tiles; outsiders remain rejected.
+  _ida.Stream<_i3qr2hbi.DrawingEvent> watchDrawing(
     String code,
     String token,
   ) =>
       caller.callStreamingServerEndpoint<
-        _ida.Stream<_ianc6brx.PublicStroke>,
-        _ianc6brx.PublicStroke
+        _ida.Stream<_i3qr2hbi.DrawingEvent>,
+        _i3qr2hbi.DrawingEvent
       >(
         'room',
-        'watchStrokes',
+        'watchDrawing',
         {
           'code': code,
           'token': token,

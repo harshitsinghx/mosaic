@@ -1,4 +1,5 @@
-/// Server allowlist of built-in Mosaic picture keys and grid-sizing logic.
+/// Server allowlist of built-in Mosaic picture keys, timer durations, and
+/// grid-sizing logic.
 abstract final class RoomImages {
   /// Stable image keys matching the Flutter asset pictures.
   static const List<String> allowedKeys = [
@@ -13,6 +14,13 @@ abstract final class RoomImages {
     'space_rocket',
   };
 
+  /// Allowed round durations in seconds.
+  static const List<int> allowedDurations = [60, 90, 120];
+  static const Set<int> _allowedDurationSet = {60, 90, 120};
+
+  /// Grace window after `endsAt` allowing the final 100ms stroke batch.
+  static const Duration strokeGracePeriod = Duration(seconds: 1);
+
   /// Minimum players required before the host can start the game.
   static const int minPlayersToStart = 2;
 
@@ -22,6 +30,10 @@ abstract final class RoomImages {
   /// Returns true when [imageKey] is a known picture key.
   static bool isValidImageKey(String imageKey) =>
       _allowedKeySet.contains(imageKey);
+
+  /// Returns true when [durationSeconds] is 60, 90, or 120.
+  static bool isValidDuration(int durationSeconds) =>
+      _allowedDurationSet.contains(durationSeconds);
 
   /// Chooses the smallest grid from `2x2`, `2x3`, `3x3`, `3x4`, `4x4` that fits
   /// [playerCount]. Players beyond 16 become spectators on a `4x4` grid.

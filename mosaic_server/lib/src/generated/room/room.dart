@@ -25,6 +25,9 @@ abstract class Room implements _is.TableRow<int?>, _is.ProtocolSerialization {
     this.rows,
     this.cols,
     this.startedAt,
+    this.durationSeconds,
+    this.endsAt,
+    this.endedAt,
   }) : state = state ?? _ij0327cx.RoomState.waiting,
        createdAt = createdAt ?? DateTime.now();
 
@@ -38,6 +41,9 @@ abstract class Room implements _is.TableRow<int?>, _is.ProtocolSerialization {
     int? rows,
     int? cols,
     DateTime? startedAt,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
   }) = _RoomImpl;
 
   factory Room.fromJson(Map<String, dynamic> jsonSerialization) {
@@ -59,6 +65,13 @@ abstract class Room implements _is.TableRow<int?>, _is.ProtocolSerialization {
       startedAt: jsonSerialization['startedAt'] == null
           ? null
           : _is.DateTimeJsonExtension.fromJson(jsonSerialization['startedAt']),
+      durationSeconds: jsonSerialization['durationSeconds'] as int?,
+      endsAt: jsonSerialization['endsAt'] == null
+          ? null
+          : _is.DateTimeJsonExtension.fromJson(jsonSerialization['endsAt']),
+      endedAt: jsonSerialization['endedAt'] == null
+          ? null
+          : _is.DateTimeJsonExtension.fromJson(jsonSerialization['endedAt']),
     );
   }
 
@@ -85,6 +98,12 @@ abstract class Room implements _is.TableRow<int?>, _is.ProtocolSerialization {
 
   DateTime? startedAt;
 
+  int? durationSeconds;
+
+  DateTime? endsAt;
+
+  DateTime? endedAt;
+
   @override
   _is.Table<int?> get table => t;
 
@@ -101,6 +120,9 @@ abstract class Room implements _is.TableRow<int?>, _is.ProtocolSerialization {
     int? rows,
     int? cols,
     DateTime? startedAt = const _is.$UndefinedDateTime(),
+    int? durationSeconds,
+    DateTime? endsAt = const _is.$UndefinedDateTime(),
+    DateTime? endedAt = const _is.$UndefinedDateTime(),
   });
   @override
   Map<String, dynamic> toJson() {
@@ -115,6 +137,9 @@ abstract class Room implements _is.TableRow<int?>, _is.ProtocolSerialization {
       if (rows != null) 'rows': rows,
       if (cols != null) 'cols': cols,
       if (startedAt != null) 'startedAt': startedAt?.toJson(),
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
     };
   }
 
@@ -164,6 +189,9 @@ class _RoomImpl extends Room {
     int? rows,
     int? cols,
     DateTime? startedAt,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
   }) : super._(
          id: id,
          joinCode: joinCode,
@@ -174,6 +202,9 @@ class _RoomImpl extends Room {
          rows: rows,
          cols: cols,
          startedAt: startedAt,
+         durationSeconds: durationSeconds,
+         endsAt: endsAt,
+         endedAt: endedAt,
        );
 
   /// Returns a shallow copy of this [Room]
@@ -190,6 +221,9 @@ class _RoomImpl extends Room {
     Object? rows = _Undefined,
     Object? cols = _Undefined,
     DateTime? startedAt = const _is.$UndefinedDateTime(),
+    Object? durationSeconds = _Undefined,
+    DateTime? endsAt = const _is.$UndefinedDateTime(),
+    DateTime? endedAt = const _is.$UndefinedDateTime(),
   }) {
     return Room(
       id: id is int? ? id : this.id,
@@ -203,6 +237,11 @@ class _RoomImpl extends Room {
       startedAt: startedAt is _is.UndefinedSentinel
           ? this.startedAt
           : startedAt,
+      durationSeconds: durationSeconds is int?
+          ? durationSeconds
+          : this.durationSeconds,
+      endsAt: endsAt is _is.UndefinedSentinel ? this.endsAt : endsAt,
+      endedAt: endedAt is _is.UndefinedSentinel ? this.endedAt : endedAt,
     );
   }
 }
@@ -253,6 +292,23 @@ class RoomUpdateTable extends _is.UpdateTable<RoomTable> {
         table.startedAt,
         value,
       );
+
+  _is.ColumnValue<int, int> durationSeconds(int? value) => _is.ColumnValue(
+    table.durationSeconds,
+    value,
+  );
+
+  _is.ColumnValue<DateTime, DateTime> endsAt(DateTime? value) =>
+      _is.ColumnValue(
+        table.endsAt,
+        value,
+      );
+
+  _is.ColumnValue<DateTime, DateTime> endedAt(DateTime? value) =>
+      _is.ColumnValue(
+        table.endedAt,
+        value,
+      );
 }
 
 class RoomTable extends _is.Table<int?> {
@@ -293,6 +349,18 @@ class RoomTable extends _is.Table<int?> {
       'startedAt',
       this,
     );
+    durationSeconds = _is.ColumnInt(
+      'durationSeconds',
+      this,
+    );
+    endsAt = _is.ColumnDateTime(
+      'endsAt',
+      this,
+    );
+    endedAt = _is.ColumnDateTime(
+      'endedAt',
+      this,
+    );
   }
 
   late final RoomUpdateTable updateTable;
@@ -313,6 +381,12 @@ class RoomTable extends _is.Table<int?> {
 
   late final _is.ColumnDateTime startedAt;
 
+  late final _is.ColumnInt durationSeconds;
+
+  late final _is.ColumnDateTime endsAt;
+
+  late final _is.ColumnDateTime endedAt;
+
   @override
   List<_is.Column> get columns => [
     id,
@@ -324,6 +398,9 @@ class RoomTable extends _is.Table<int?> {
     rows,
     cols,
     startedAt,
+    durationSeconds,
+    endsAt,
+    endedAt,
   ];
 }
 

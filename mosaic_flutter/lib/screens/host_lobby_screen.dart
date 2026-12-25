@@ -8,15 +8,18 @@ import 'package:mosaic_client/mosaic_client.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../config/game_pictures.dart';
+import '../config/round_timer.dart';
 import '../state/room_providers.dart';
 import '../state/session_storage.dart';
 import '../theme/mosaic_theme.dart';
 import '../widgets/mosaic_surface.dart';
 import 'home_screen.dart';
 import 'host_game_screen.dart';
+import 'reveal_screen.dart';
 
-/// Host lobby screen displaying QR code, join code, picture chooser, Start
-/// button (disabled below 2 players), and live player roster.
+/// Host lobby screen displaying QR code, join code, picture chooser, timer
+/// selector (60/90/120s), Start button (disabled below 2 players), and live
+/// player roster.
 class HostLobbyScreen extends ConsumerStatefulWidget {
   final HostRoomSession? resumedSession;
   final String? resumedHostToken;
@@ -39,9 +42,10 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
   String? _createError;
 
   String _selectedImageKey = GamePictures.all.first.key;
+  int _selectedDuration = 90;
   bool _isStarting = false;
   String? _startError;
-  bool _navigatedToGame = false;
+  bool _navigated = false;
 
   @override
   void initState() {
@@ -54,6 +58,10 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
       if (resumed.state == RoomState.live) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _openGameScreen(resumed.snapshot);
+        });
+      } else if (resumed.state == RoomState.ended) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _openRevealScreen(resumed.snapshot);
         });
       }
     } else {
@@ -104,7 +112,7 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
       final snapshot = await ref
           .read(serverClientProvider)
           .room
-          .startRoom(code, token, _selectedImageKey);
+          .startRoom(code, token, _selectedImageKey, _selectedDuration);
       if (!mounted) return;
       _openGameScreen(snapshot);
     } catch (error) {
@@ -120,14 +128,14 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
     final code = _joinCode;
     final token = _hostToken;
     final baseUrl = _joinBaseUrl;
-    if (_navigatedToGame ||
+    if (_navigated ||
         code == null ||
         token == null ||
         baseUrl == null ||
         !mounted) {
       return;
     }
-    _navigatedToGame = true;
+    _navigated = true;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => HostGameScreen(
@@ -135,6 +143,25 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
           hostToken: token,
           joinBaseUrl: baseUrl,
           initialSnapshot: snapshot,
+        ),
+      ),
+    );
+  }
+
+  void _openRevealScreen(RoomSnapshot snapshot) {
+    final code = _joinCode;
+    final token = _hostToken;
+    if (_navigated || code == null || token == null || !mounted) return;
+    _navigated = true;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => RevealScreen(
+          joinCode: code,
+          token: token,
+          isHost: true,
+          rows: snapshot.rows ?? 2,
+          cols: snapshot.cols ?? 2,
+          imageKey: snapshot.imageKey,
         ),
       ),
     );
@@ -161,6 +188,8 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
         final snapshot = next.snapshot;
         if (snapshot != null && snapshot.state == RoomState.live) {
           _openGameScreen(snapshot);
+        } else if (snapshot != null && snapshot.state == RoomState.ended) {
+          _openRevealScreen(snapshot);
         } else if (next.isFatalError) {
           unawaited(SessionStorage.clear());
         }
@@ -203,6 +232,10 @@ class _HostLobbyScreenState extends ConsumerState<HostLobbyScreen> {
                             _selectedImageKey = key;
                             _startError = null;
                           });
+                        },
+                        selectedDuration: _selectedDuration,
+                        onSelectDuration: (seconds) {
+                          setState(() => _selectedDuration = seconds);
                         },
                         isStarting: _isStarting,
                         startError: _startError,
@@ -323,6 +356,8 @@ class _HostLobbyBody extends ConsumerWidget {
   final String joinBaseUrl;
   final String selectedImageKey;
   final ValueChanged<String> onSelectImage;
+  final int selectedDuration;
+  final ValueChanged<int> onSelectDuration;
   final bool isStarting;
   final String? startError;
   final VoidCallback onStart;
@@ -332,6 +367,8 @@ class _HostLobbyBody extends ConsumerWidget {
     required this.joinBaseUrl,
     required this.selectedImageKey,
     required this.onSelectImage,
+    required this.selectedDuration,
+    required this.onSelectDuration,
     required this.isStarting,
     required this.startError,
     required this.onStart,
@@ -359,6 +396,8 @@ class _HostLobbyBody extends ConsumerWidget {
             _PictureChooserCard(
               selectedImageKey: selectedImageKey,
               onSelect: onSelectImage,
+              selectedDuration: selectedDuration,
+              onSelectDuration: onSelectDuration,
               playerCount: lobby.playerCount,
               isStarting: isStarting,
               startError: startError,
@@ -405,6 +444,8 @@ class _HostLobbyBody extends ConsumerWidget {
 class _PictureChooserCard extends StatelessWidget {
   final String selectedImageKey;
   final ValueChanged<String> onSelect;
+  final int selectedDuration;
+  final ValueChanged<int> onSelectDuration;
   final int playerCount;
   final bool isStarting;
   final String? startError;
@@ -413,6 +454,8 @@ class _PictureChooserCard extends StatelessWidget {
   const _PictureChooserCard({
     required this.selectedImageKey,
     required this.onSelect,
+    required this.selectedDuration,
+    required this.onSelectDuration,
     required this.playerCount,
     required this.isStarting,
     required this.startError,
@@ -435,7 +478,7 @@ class _PictureChooserCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Players will each receive one secret tile of the picture you pick.',
+            'Players draw one secret tile each before the big reveal.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 16),
@@ -453,6 +496,28 @@ class _PictureChooserCard extends StatelessWidget {
               ],
             ],
           ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Text(
+                'ROUND TIMER',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: MosaicColors.inkSoft,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.0,
+                ),
+              ),
+              const SizedBox(width: 12),
+              for (final seconds in RoundTimer.allowedDurations) ...[
+                _DurationChip(
+                  seconds: seconds,
+                  selected: seconds == selectedDuration,
+                  onTap: () => onSelectDuration(seconds),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
           if (startError != null) ...[
             const SizedBox(height: 14),
             StatusBanner(message: startError!),
@@ -462,7 +527,7 @@ class _PictureChooserCard extends StatelessWidget {
             label: isStarting
                 ? 'Starting…'
                 : canStart
-                ? 'Start Game ($playerCount players)'
+                ? 'Start Game ($playerCount players • ${selectedDuration}s)'
                 : 'Need at least 2 players to start',
             icon: Icons.play_arrow_rounded,
             backgroundColor: MosaicColors.coral,
@@ -471,6 +536,53 @@ class _PictureChooserCard extends StatelessWidget {
             onPressed: canStart ? onStart : null,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DurationChip extends StatelessWidget {
+  final int seconds;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _DurationChip({
+    required this.seconds,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? MosaicColors.cobalt : MosaicColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: MosaicColors.ink, width: 1.8),
+            boxShadow: selected
+                ? const [
+                    BoxShadow(
+                      color: MosaicColors.ink,
+                      offset: Offset(2, 2),
+                      blurRadius: 0,
+                    ),
+                  ]
+                : null,
+          ),
+          child: Text(
+            '${seconds}s',
+            style: TextStyle(
+              color: selected ? MosaicColors.surface : MosaicColors.ink,
+              fontWeight: FontWeight.w800,
+              fontSize: 13,
+            ),
+          ),
+        ),
       ),
     );
   }

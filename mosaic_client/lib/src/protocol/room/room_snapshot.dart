@@ -26,6 +26,10 @@ abstract class RoomSnapshot
     this.rows,
     this.cols,
     this.startedAt,
+    this.durationSeconds,
+    this.endsAt,
+    this.endedAt,
+    required this.serverNow,
   });
 
   factory RoomSnapshot({
@@ -37,6 +41,10 @@ abstract class RoomSnapshot
     int? rows,
     int? cols,
     DateTime? startedAt,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
+    required DateTime serverNow,
   }) = _RoomSnapshotImpl;
 
   factory RoomSnapshot.fromJson(Map<String, dynamic> jsonSerialization) {
@@ -55,6 +63,16 @@ abstract class RoomSnapshot
       startedAt: jsonSerialization['startedAt'] == null
           ? null
           : _isc.DateTimeJsonExtension.fromJson(jsonSerialization['startedAt']),
+      durationSeconds: jsonSerialization['durationSeconds'] as int?,
+      endsAt: jsonSerialization['endsAt'] == null
+          ? null
+          : _isc.DateTimeJsonExtension.fromJson(jsonSerialization['endsAt']),
+      endedAt: jsonSerialization['endedAt'] == null
+          ? null
+          : _isc.DateTimeJsonExtension.fromJson(jsonSerialization['endedAt']),
+      serverNow: _isc.DateTimeJsonExtension.fromJson(
+        jsonSerialization['serverNow'],
+      ),
     );
   }
 
@@ -74,6 +92,14 @@ abstract class RoomSnapshot
 
   DateTime? startedAt;
 
+  int? durationSeconds;
+
+  DateTime? endsAt;
+
+  DateTime? endedAt;
+
+  DateTime serverNow;
+
   /// Returns a shallow copy of this [RoomSnapshot]
   /// with some or all fields replaced by the given arguments.
   @_isc.useResult
@@ -86,6 +112,10 @@ abstract class RoomSnapshot
     int? rows,
     int? cols,
     DateTime? startedAt = const _isc.$UndefinedDateTime(),
+    int? durationSeconds,
+    DateTime? endsAt = const _isc.$UndefinedDateTime(),
+    DateTime? endedAt = const _isc.$UndefinedDateTime(),
+    DateTime? serverNow,
   });
   @override
   Map<String, dynamic> toJson() {
@@ -99,6 +129,10 @@ abstract class RoomSnapshot
       if (rows != null) 'rows': rows,
       if (cols != null) 'cols': cols,
       if (startedAt != null) 'startedAt': startedAt?.toJson(),
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
+      'serverNow': serverNow.toJson(),
     };
   }
 
@@ -114,6 +148,10 @@ abstract class RoomSnapshot
       if (rows != null) 'rows': rows,
       if (cols != null) 'cols': cols,
       if (startedAt != null) 'startedAt': startedAt?.toJson(),
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
+      'serverNow': serverNow.toJson(),
     };
   }
 
@@ -135,6 +173,10 @@ class _RoomSnapshotImpl extends RoomSnapshot {
     int? rows,
     int? cols,
     DateTime? startedAt,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
+    required DateTime serverNow,
   }) : super._(
          joinCode: joinCode,
          state: state,
@@ -144,6 +186,10 @@ class _RoomSnapshotImpl extends RoomSnapshot {
          rows: rows,
          cols: cols,
          startedAt: startedAt,
+         durationSeconds: durationSeconds,
+         endsAt: endsAt,
+         endedAt: endedAt,
+         serverNow: serverNow,
        );
 
   /// Returns a shallow copy of this [RoomSnapshot]
@@ -159,6 +205,10 @@ class _RoomSnapshotImpl extends RoomSnapshot {
     Object? rows = _Undefined,
     Object? cols = _Undefined,
     DateTime? startedAt = const _isc.$UndefinedDateTime(),
+    Object? durationSeconds = _Undefined,
+    DateTime? endsAt = const _isc.$UndefinedDateTime(),
+    DateTime? endedAt = const _isc.$UndefinedDateTime(),
+    DateTime? serverNow,
   }) {
     return RoomSnapshot(
       joinCode: joinCode ?? this.joinCode,
@@ -171,6 +221,12 @@ class _RoomSnapshotImpl extends RoomSnapshot {
       startedAt: startedAt is _isc.UndefinedSentinel
           ? this.startedAt
           : startedAt,
+      durationSeconds: durationSeconds is int?
+          ? durationSeconds
+          : this.durationSeconds,
+      endsAt: endsAt is _isc.UndefinedSentinel ? this.endsAt : endsAt,
+      endedAt: endedAt is _isc.UndefinedSentinel ? this.endedAt : endedAt,
+      serverNow: serverNow ?? this.serverNow,
     );
   }
 }

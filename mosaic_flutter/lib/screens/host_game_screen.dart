@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,15 +10,16 @@ import '../state/drawing_provider.dart';
 import '../state/room_providers.dart';
 import '../state/session_storage.dart';
 import '../theme/mosaic_theme.dart';
+import '../widgets/countdown_pill.dart';
 import '../widgets/mosaic_surface.dart';
 import '../widgets/stroke_canvas.dart';
 import 'home_screen.dart';
+import 'reveal_screen.dart';
 
-/// Host screen shown after starting the game.
-///
-/// Renders the `rows x cols` grid with live player strokes inside each tile
-/// and readable nickname overlays. Never displays the full picture.
-class HostGameScreen extends ConsumerWidget {
+/// Single-screen (non-scrolling) host board showing the live `rows x cols` grid,
+/// compact header with server-synced countdown + "End now", and per-tile
+/// moderation (clear tile / remove player with confirmation).
+class HostGameScreen extends ConsumerStatefulWidget {
   final String joinCode;
   final String hostToken;
   final String joinBaseUrl;
@@ -30,21 +33,32 @@ class HostGameScreen extends ConsumerWidget {
     required this.initialSnapshot,
   });
 
-  Future<void> _leaveRoom(BuildContext context) async {
+  @override
+  ConsumerState<HostGameScreen> createState() => _HostGameScreenState();
+}
+
+class _HostGameScreenState extends ConsumerState<HostGameScreen> {
+  bool _isFinishing = false;
+  bool _navigatedToReveal = false;
+
+  DrawingStreamKey get _drawingKey =>
+      (joinCode: widget.joinCode, token: widget.hostToken);
+
+  Future<void> _leaveRoom() async {
     await SessionStorage.clear();
-    if (!context.mounted) return;
+    if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
       (_) => false,
     );
   }
 
-  Future<void> _copyJoinLink(BuildContext context, WidgetRef ref) async {
+  Future<void> _copyJoinLink() async {
     final uri = ref
         .read(appConfigProvider)
-        .buildJoinUri(joinCode, serverJoinBaseUrl: joinBaseUrl);
+        .buildJoinUri(widget.joinCode, serverJoinBaseUrl: widget.joinBaseUrl);
     await Clipboard.setData(ClipboardData(text: uri.toString()));
-    if (!context.mounted) return;
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Late-join link copied!'),
@@ -53,25 +67,150 @@ class HostGameScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _finishRoom() async {
+    if (_isFinishing || _navigatedToReveal) return;
+    setState(() => _isFinishing = true);
+    try {
+      final snapshot = await ref
+          .read(serverClientProvider)
+          .room
+          .finishRoom(widget.joinCode, widget.hostToken);
+      if (!mounted) return;
+      _openReveal(snapshot);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isFinishing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyRoomError(error))),
+      );
+    }
+  }
+
+  void _openReveal(RoomSnapshot snapshot) {
+    if (_navigatedToReveal || !mounted) return;
+    _navigatedToReveal = true;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => RevealScreen(
+          joinCode: widget.joinCode,
+          token: widget.hostToken,
+          isHost: true,
+          rows: snapshot.rows ?? widget.initialSnapshot.rows ?? 2,
+          cols: snapshot.cols ?? widget.initialSnapshot.cols ?? 2,
+          imageKey: snapshot.imageKey ?? widget.initialSnapshot.imageKey,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmClearTile(int tileIndex, String nickname) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text("Clear $nickname's tile?"),
+        content: const Text(
+          'This erases all strokes on this tile for everyone right away.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MosaicColors.coral,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Clear Tile'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await ref
+          .read(serverClientProvider)
+          .room
+          .clearTile(widget.joinCode, widget.hostToken, tileIndex);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyRoomError(error))),
+      );
+    }
+  }
+
+  Future<void> _confirmRemovePlayer(LobbyPlayer player) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${player.nickname}?'),
+        content: const Text(
+          'Their strokes will be deleted, their token will stop working, and their tile will open up for a new player.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: MosaicColors.coralDeep,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await ref
+          .read(serverClientProvider)
+          .room
+          .removePlayer(widget.joinCode, widget.hostToken, player.id);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(friendlyRoomError(error))),
+      );
+    }
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final lobby = ref.watch(lobbyProvider(joinCode));
-    final drawingKey = (joinCode: joinCode, token: hostToken);
-    final drawing = ref.watch(drawingProvider(drawingKey));
-    final snapshot = lobby.snapshot ?? initialSnapshot;
+  Widget build(BuildContext context) {
+    final lobby = ref.watch(lobbyProvider(widget.joinCode));
+    final drawing = ref.watch(drawingProvider(_drawingKey));
+    final snapshot = lobby.snapshot ?? widget.initialSnapshot;
+
+    ref.listen<LobbyState>(lobbyProvider(widget.joinCode), (prev, next) {
+      final snap = next.snapshot;
+      if (snap != null && snap.state == RoomState.ended) {
+        _openReveal(snap);
+      }
+    });
+
+    if (snapshot.state == RoomState.ended) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _openReveal(snapshot),
+      );
+    }
 
     final rows = snapshot.rows ?? 2;
     final cols = snapshot.cols ?? 2;
     final totalTiles = rows * cols;
+    final endsAt = snapshot.endsAt;
 
     final byTile = <int, LobbyPlayer>{};
-    final spectators = <LobbyPlayer>[];
+    var spectatorCount = 0;
     for (final player in snapshot.players) {
       final index = player.tileIndex;
       if (index != null && index >= 0 && index < totalTiles) {
         byTile[index] = player;
       } else {
-        spectators.add(player);
+        spectatorCount++;
       }
     }
 
@@ -84,19 +223,21 @@ class HostGameScreen extends ConsumerWidget {
 
     return Scaffold(
       body: MosaicBackground(
+        showCornerTiles: false,
         child: SafeArea(
           child: Column(
             children: [
+              // Compact single-row header: fits cleanly on one screen.
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
                 child: Row(
                   children: [
-                    MosaicBackButton(onPressed: () => _leaveRoom(context)),
-                    const SizedBox(width: 12),
+                    MosaicBackButton(onPressed: _leaveRoom),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                        horizontal: 10,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
                         color: MosaicColors.marigoldSoft,
@@ -104,25 +245,49 @@ class HostGameScreen extends ConsumerWidget {
                         border: Border.all(color: MosaicColors.ink, width: 1.8),
                       ),
                       child: Text(
-                        joinCode,
-                        style: monoCodeStyle(fontSize: 15, letterSpacing: 2.5),
+                        widget.joinCode,
+                        style: monoCodeStyle(fontSize: 13, letterSpacing: 2),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 6),
                     IconButton(
                       tooltip: 'Copy late-join link',
-                      onPressed: () => _copyJoinLink(context, ref),
-                      icon: const Icon(Icons.link_rounded),
+                      onPressed: _copyJoinLink,
+                      icon: const Icon(Icons.link_rounded, size: 18),
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
                       style: IconButton.styleFrom(
                         backgroundColor: MosaicColors.surface,
                         foregroundColor: MosaicColors.ink,
                         side: const BorderSide(
                           color: MosaicColors.ink,
-                          width: 1.8,
+                          width: 1.6,
                         ),
                       ),
                     ),
                     const Spacer(),
+                    if (endsAt != null) ...[
+                      CountdownPill(
+                        endsAt: endsAt,
+                        serverOffset: lobby.serverOffset,
+                        onExpired: _finishRoom,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    MosaicButton(
+                      label: _isFinishing ? 'Ending…' : 'End now',
+                      icon: Icons.stop_circle_outlined,
+                      backgroundColor: MosaicColors.coral,
+                      isLoading: _isFinishing,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      onPressed: _finishRoom,
+                    ),
+                    const SizedBox(width: 8),
                     ConnectionPill(
                       status: hasError
                           ? LobbyStatusKind.error
@@ -133,202 +298,87 @@ class HostGameScreen extends ConsumerWidget {
                   ],
                 ),
               ),
+              if (isReconnecting || hasError)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+                  child: StatusBanner(
+                    icon: hasError
+                        ? Icons.error_outline_rounded
+                        : Icons.sync_rounded,
+                    backgroundColor: hasError
+                        ? MosaicColors.errorSoft
+                        : MosaicColors.marigoldSoft,
+                    textColor: hasError
+                        ? MosaicColors.errorInk
+                        : MosaicColors.ink,
+                    message:
+                        drawing.errorMessage ??
+                        lobby.errorMessage ??
+                        'Reconnecting to the live board…',
+                    actionLabel: 'Retry',
+                    onAction: () {
+                      ref.read(lobbyProvider(widget.joinCode).notifier).retry();
+                      ref.read(drawingProvider(_drawingKey).notifier).retry();
+                    },
+                  ),
+                ),
+              // Expanded square grid always fits inside remaining viewport!
               Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 920),
+                    child: AspectRatio(
+                      aspectRatio: 1,
                       child: Column(
                         children: [
-                          if (isReconnecting) ...[
-                            StatusBanner(
-                              icon: Icons.sync_rounded,
-                              backgroundColor: MosaicColors.marigoldSoft,
-                              textColor: MosaicColors.ink,
-                              message:
-                                  drawing.errorMessage ??
-                                  lobby.errorMessage ??
-                                  'Reconnecting to the live board…',
-                              actionLabel: 'Retry',
-                              onAction: () {
-                                ref
-                                    .read(lobbyProvider(joinCode).notifier)
-                                    .retry();
-                                ref
-                                    .read(drawingProvider(drawingKey).notifier)
-                                    .retry();
-                              },
-                            ),
-                            const SizedBox(height: 14),
-                          ] else if (hasError) ...[
-                            StatusBanner(
-                              message:
-                                  drawing.errorMessage ??
-                                  lobby.errorMessage ??
-                                  'Lost connection to the room.',
-                              actionLabel: 'Retry',
-                              onAction: () {
-                                ref
-                                    .read(lobbyProvider(joinCode).notifier)
-                                    .retry();
-                                ref
-                                    .read(drawingProvider(drawingKey).notifier)
-                                    .retry();
-                              },
-                            ),
-                            const SizedBox(height: 14),
-                          ],
-                          TileCard(
-                            shadowOffset: const Offset(6, 6),
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Wrap(
-                                  spacing: 12,
-                                  runSpacing: 8,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text(
-                                      'Live Mosaic Board',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.headlineMedium,
-                                    ),
-                                    _BadgePill(
-                                      text: '$rows × $cols Grid',
-                                      color: MosaicColors.coral,
-                                      textColor: MosaicColors.surface,
-                                    ),
-                                    _BadgePill(
-                                      text:
-                                          '${byTile.length} / $totalTiles tiles assigned',
-                                      color: MosaicColors.marigoldSoft,
-                                      textColor: MosaicColors.ink,
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Strokes appear here live as players draw their secret tiles. Late joiners fill open slots.',
-                                  style: Theme.of(context).textTheme.bodyMedium,
-                                ),
-                                const SizedBox(height: 22),
-                                AspectRatio(
-                                  aspectRatio: 1,
-                                  child: Column(
-                                    children: [
-                                      for (var r = 0; r < rows; r++)
-                                        Expanded(
-                                          child: Row(
-                                            children: [
-                                              for (var c = 0; c < cols; c++)
-                                                Expanded(
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.all(5),
-                                                    child: _LiveBoardTile(
-                                                      row: r,
-                                                      col: c,
-                                                      player:
-                                                          byTile[r * cols + c],
-                                                      strokes: drawing
-                                                          .strokesForTile(
-                                                            r * cols + c,
-                                                          ),
-                                                    ),
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (spectators.isNotEmpty) ...[
-                            const SizedBox(height: 18),
-                            TileCard(
-                              shadowOffset: const Offset(4, 4),
-                              padding: const EdgeInsets.all(18),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                          for (var r = 0; r < rows; r++)
+                            Expanded(
+                              child: Row(
                                 children: [
-                                  Row(
-                                    children: [
-                                      Text(
-                                        'Spectators',
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleLarge,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      _BadgePill(
-                                        text: '${spectators.length}',
-                                        color: MosaicColors.canvasDeep,
-                                        textColor: MosaicColors.ink,
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Wrap(
-                                    spacing: 10,
-                                    runSpacing: 10,
-                                    children: [
-                                      for (final spectator in spectators)
-                                        PlayerTileCard(
-                                          key: ValueKey<int>(spectator.id),
-                                          nickname: spectator.nickname,
+                                  for (var c = 0; c < cols; c++)
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(4),
+                                        child: _LiveBoardTile(
+                                          row: r,
+                                          col: c,
+                                          tileIndex: r * cols + c,
+                                          player: byTile[r * cols + c],
+                                          strokes: drawing
+                                              .strokesForTile(r * cols + c)
+                                              .map(RenderStroke.fromPublic)
+                                              .toList(),
+                                          onClear: (player) =>
+                                              _confirmClearTile(
+                                                r * cols + c,
+                                                player.nickname,
+                                              ),
+                                          onRemove: _confirmRemovePlayer,
                                         ),
-                                    ],
-                                  ),
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
-                          ],
                         ],
                       ),
                     ),
                   ),
                 ),
               ),
+              if (spectatorCount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '$spectatorCount spectator${spectatorCount == 1 ? '' : 's'} watching',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: MosaicColors.inkMuted,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _BadgePill extends StatelessWidget {
-  final String text;
-  final Color color;
-  final Color textColor;
-
-  const _BadgePill({
-    required this.text,
-    required this.color,
-    required this.textColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(99),
-        border: Border.all(color: MosaicColors.ink, width: 1.6),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: textColor,
-          fontWeight: FontWeight.w800,
-          fontSize: 12,
         ),
       ),
     );
@@ -338,28 +388,33 @@ class _BadgePill extends StatelessWidget {
 class _LiveBoardTile extends StatelessWidget {
   final int row;
   final int col;
+  final int tileIndex;
   final LobbyPlayer? player;
   final List<RenderStroke> strokes;
+  final ValueChanged<LobbyPlayer> onClear;
+  final ValueChanged<LobbyPlayer> onRemove;
 
   const _LiveBoardTile({
     required this.row,
     required this.col,
+    required this.tileIndex,
     required this.player,
     required this.strokes,
+    required this.onClear,
+    required this.onRemove,
   });
 
   @override
   Widget build(BuildContext context) {
-    final assigned = player != null;
-
-    if (!assigned) {
+    final assignedPlayer = player;
+    if (assignedPlayer == null) {
       return Container(
         decoration: BoxDecoration(
           color: MosaicColors.canvas,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: MosaicColors.divider, width: 2),
         ),
-        padding: const EdgeInsets.all(8),
+        padding: const EdgeInsets.all(6),
         child: Stack(
           children: [
             Positioned(
@@ -367,20 +422,21 @@ class _LiveBoardTile extends StatelessWidget {
               left: 0,
               child: Text(
                 'R${row + 1} C${col + 1}',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                style: const TextStyle(
                   color: MosaicColors.divider,
                   fontWeight: FontWeight.w800,
-                  fontSize: 10,
+                  fontSize: 9,
                 ),
               ),
             ),
-            Center(
+            const Center(
               child: Text(
                 'Open slot',
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                style: TextStyle(
                   color: MosaicColors.inkMuted,
                   fontWeight: FontWeight.w700,
+                  fontSize: 11,
                 ),
               ),
             ),
@@ -392,8 +448,8 @@ class _LiveBoardTile extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: MosaicColors.ink, width: 2.2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: MosaicColors.ink, width: 2),
         boxShadow: const [
           BoxShadow(
             color: MosaicColors.ink,
@@ -403,70 +459,125 @@ class _LiveBoardTile extends StatelessWidget {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(11.5),
+        borderRadius: BorderRadius.circular(10),
         child: Stack(
           fit: StackFit.expand,
           children: [
             StrokeCanvas(strokes: strokes),
-            // High-contrast coordinate badge (always readable over strokes).
             Positioned(
-              top: 6,
-              left: 6,
+              top: 4,
+              left: 4,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
-                  color: MosaicColors.canvas.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: MosaicColors.ink, width: 1.2),
+                  color: MosaicColors.canvas.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(color: MosaicColors.ink, width: 1),
                 ),
                 child: Text(
                   'R${row + 1} C${col + 1}',
                   style: const TextStyle(
                     color: MosaicColors.ink,
                     fontWeight: FontWeight.w800,
-                    fontSize: 10,
-                    height: 1.1,
+                    fontSize: 9,
+                    height: 1.0,
                   ),
                 ),
               ),
             ),
-            // Readable nickname pill anchored at bottom edge.
             Positioned(
-              left: 6,
-              right: 6,
-              bottom: 6,
+              top: 2,
+              right: 2,
+              child: PopupMenuButton<String>(
+                tooltip: 'Moderate ${assignedPlayer.nickname}',
+                padding: EdgeInsets.zero,
+                onSelected: (value) {
+                  if (value == 'clear') {
+                    onClear(assignedPlayer);
+                  } else if (value == 'remove') {
+                    onRemove(assignedPlayer);
+                  }
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: 'clear',
+                    child: Row(
+                      children: [
+                        Icon(Icons.cleaning_services_rounded, size: 18),
+                        SizedBox(width: 8),
+                        Text('Clear tile'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'remove',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.person_remove_rounded,
+                          size: 18,
+                          color: MosaicColors.coralDeep,
+                        ),
+                        SizedBox(width: 8),
+                        Text('Remove player'),
+                      ],
+                    ),
+                  ),
+                ],
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: MosaicColors.canvas.withValues(alpha: 0.9),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: MosaicColors.ink, width: 1),
+                  ),
+                  child: const Icon(
+                    Icons.more_vert_rounded,
+                    size: 14,
+                    color: MosaicColors.ink,
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 4,
+              right: 4,
+              bottom: 4,
               child: Align(
                 alignment: Alignment.bottomLeft,
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+                    horizontal: 6,
+                    vertical: 2,
                   ),
                   decoration: BoxDecoration(
                     color: MosaicColors.ink.withValues(alpha: 0.88),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(6),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
-                        width: 8,
-                        height: 8,
+                        width: 7,
+                        height: 7,
                         decoration: BoxDecoration(
-                          color: MosaicColors.tileColorFor(player!.nickname),
+                          color: MosaicColors.tileColorFor(
+                            assignedPlayer.nickname,
+                          ),
                           shape: BoxShape.circle,
                         ),
                       ),
-                      const SizedBox(width: 5),
+                      const SizedBox(width: 4),
                       Flexible(
                         child: Text(
-                          player!.nickname,
+                          assignedPlayer.nickname,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: MosaicColors.surface,
                             fontWeight: FontWeight.w800,
-                            fontSize: 11,
+                            fontSize: 10,
                             height: 1.1,
                           ),
                         ),

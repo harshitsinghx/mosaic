@@ -8,3 +8,7 @@ fields:
   rows: int?
   cols: int?
   startedAt: DateTime?
+  durationSeconds: int?
+  endsAt: DateTime?
+  endedAt: DateTime?
+  serverNow: DateTime

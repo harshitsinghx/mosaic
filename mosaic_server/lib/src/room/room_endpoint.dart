@@ -8,8 +8,9 @@ import 'room_utils.dart';
 import 'stroke_rules.dart';
 
 /// Manages same-room party game lobbies: creating rooms, joining (including
-/// late joining), starting the game with grid/tile assignment, token-verified
-/// tile lookup, host recovery, and live lobby streaming without exposing tokens.
+/// late joining), starting with a picture + countdown timer, live drawing,
+/// reveal/ending (lazy auto-finish without future calls), and host moderation
+/// without exposing tokens.
 class RoomEndpoint extends Endpoint {
   static const int _maxJoinCodeAttempts = 5;
 
@@ -19,7 +20,7 @@ class RoomEndpoint extends Endpoint {
     final now = DateTime.now().toUtc();
     final cutoff = now.subtract(RoomUtils.roomTtl);
 
-    // Opportunistic cleanup: participants cascade-delete via FK.
+    // Opportunistic cleanup: participants and strokes cascade-delete via FK.
     await Room.db.deleteWhere(
       session,
       where: (t) => t.createdAt < cutoff,
@@ -42,7 +43,6 @@ class RoomEndpoint extends Endpoint {
         );
         break;
       } on DatabaseQueryException catch (e) {
-        // Unique constraint violation (PostgreSQL SQLSTATE 23505): retry.
         if (e.code == '23505' && attempt < _maxJoinCodeAttempts - 1) {
           continue;
         }
@@ -67,17 +67,14 @@ class RoomEndpoint extends Endpoint {
     );
   }
 
-  /// Verifies [hostToken] and starts a waiting room with [imageKey].
-  ///
-  /// Runs in a single transaction with a locked `Room` row, picks the smallest
-  /// grid that fits (2x2, 2x3, 3x3, 3x4, or 4x4), assigns tile indices in join
-  /// order (left-to-right, top-to-bottom), leaves players beyond 16 as
-  /// spectators (`tileIndex = null`), and notifies watchers after commit.
+  /// Verifies [hostToken] and starts a waiting room with [imageKey] and a
+  /// round timer of [durationSeconds] (60, 90, or 120).
   Future<RoomSnapshot> startRoom(
     Session session,
     String code,
     String hostToken,
     String imageKey,
+    int durationSeconds,
   ) async {
     final normalizedCode = RoomUtils.normalizeJoinCode(code);
     if (!RoomUtils.isValidJoinCode(normalizedCode)) {
@@ -95,6 +92,13 @@ class RoomEndpoint extends Endpoint {
       );
     }
 
+    if (!RoomImages.isValidDuration(durationSeconds)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidDuration,
+        message: 'Choose a round timer of 60, 90, or 120 seconds.',
+      );
+    }
+
     final cleanedToken = hostToken.trim();
     if (cleanedToken.isEmpty) {
       throw RoomException(
@@ -104,6 +108,7 @@ class RoomEndpoint extends Endpoint {
     }
 
     final now = DateTime.now().toUtc();
+    final endsAt = now.add(Duration(seconds: durationSeconds));
 
     final snapshot = await session.db.transaction((tx) async {
       final room = await Room.db.findFirstRow(
@@ -172,7 +177,6 @@ class RoomEndpoint extends Endpoint {
           );
           updatedParticipants.add(updated);
         } else {
-          // Players beyond 16 remain spectators (tileIndex == null).
           updatedParticipants.add(participant);
         }
       }
@@ -185,11 +189,13 @@ class RoomEndpoint extends Endpoint {
           rows: grid.rows,
           cols: grid.cols,
           startedAt: now,
+          durationSeconds: durationSeconds,
+          endsAt: endsAt,
         ),
         transaction: tx,
       );
 
-      return _buildSnapshot(updatedRoom, updatedParticipants);
+      return _buildSnapshot(updatedRoom, updatedParticipants, now);
     });
 
     await session.messages.postMessage(
@@ -200,8 +206,273 @@ class RoomEndpoint extends Endpoint {
     return snapshot;
   }
 
-  /// Verifies [hostToken] so a refreshed host browser restores the lobby or
-  /// game screen without exposing tokens in snapshots.
+  /// Verifies [hostToken] and ends a live room (for timer expiry or "End now").
+  /// Safe to call multiple times: if already ended, returns the current state.
+  Future<RoomSnapshot> finishRoom(
+    Session session,
+    String code,
+    String hostToken,
+  ) async {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = hostToken.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Only the host can end this room.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    var didTransition = false;
+
+    final snapshot = await session.db.transaction((tx) async {
+      final room = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.joinCode.equals(normalizedCode),
+        lockMode: LockMode.forUpdate,
+        transaction: tx,
+      );
+
+      if (room == null) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotFound,
+          message: 'Room "$normalizedCode" was not found.',
+        );
+      }
+
+      if (!RoomUtils.constantTimeEquals(room.hostToken, cleanedToken)) {
+        throw RoomException(
+          code: RoomErrorCode.unauthorized,
+          message: 'Only the host can end this room.',
+        );
+      }
+
+      if (room.state == RoomState.waiting) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotWaiting,
+          message: 'This game has not started yet.',
+        );
+      }
+
+      Room effectiveRoom = room;
+      if (room.state == RoomState.live) {
+        effectiveRoom = await Room.db.updateRow(
+          session,
+          room.copyWith(state: RoomState.ended, endedAt: now),
+          transaction: tx,
+        );
+        didTransition = true;
+      }
+
+      final participants = await Participant.db.find(
+        session,
+        where: (t) => t.roomId.equals(room.id!),
+        orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
+        transaction: tx,
+      );
+
+      return _buildSnapshot(effectiveRoom, participants, now);
+    });
+
+    if (didTransition) {
+      await session.messages.postMessage(
+        RoomUtils.roomChannel(normalizedCode),
+        snapshot,
+      );
+    }
+
+    return snapshot;
+  }
+
+  /// Verifies [hostToken], deletes all strokes on [tileIndex], and notifies
+  /// watchers live so both host and player clear the tile.
+  Future<void> clearTile(
+    Session session,
+    String code,
+    String hostToken,
+    int tileIndex,
+  ) async {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = hostToken.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Only the host can clear tiles.',
+      );
+    }
+
+    await session.db.transaction((tx) async {
+      final room = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.joinCode.equals(normalizedCode),
+        lockMode: LockMode.forUpdate,
+        transaction: tx,
+      );
+
+      if (room == null) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotFound,
+          message: 'Room "$normalizedCode" was not found.',
+        );
+      }
+
+      if (!RoomUtils.constantTimeEquals(room.hostToken, cleanedToken)) {
+        throw RoomException(
+          code: RoomErrorCode.unauthorized,
+          message: 'Only the host can clear tiles.',
+        );
+      }
+
+      if (room.state == RoomState.waiting) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotWaiting,
+          message: 'This game has not started yet.',
+        );
+      }
+      if (room.state == RoomState.ended) {
+        throw RoomException(
+          code: RoomErrorCode.roomEnded,
+          message: 'This game has already ended.',
+        );
+      }
+
+      final totalTiles = (room.rows ?? 0) * (room.cols ?? 0);
+      if (tileIndex < 0 || tileIndex >= totalTiles) {
+        throw RoomException(
+          code: RoomErrorCode.invalidTile,
+          message: 'That tile does not exist in this room.',
+        );
+      }
+
+      await Stroke.db.deleteWhere(
+        session,
+        where: (t) => t.roomId.equals(room.id!) & t.tileIndex.equals(tileIndex),
+        transaction: tx,
+      );
+    });
+
+    await session.messages.postMessage(
+      StrokeRules.drawChannel(normalizedCode),
+      DrawingEvent(
+        type: DrawingEventType.tileCleared,
+        clearedTileIndex: tileIndex,
+      ),
+    );
+  }
+
+  /// Verifies [hostToken], removes a participant (cascade-deleting their
+  /// strokes so their token stops working immediately and their tile becomes
+  /// free), and broadcasts updated room + drawing events.
+  Future<RoomSnapshot> removePlayer(
+    Session session,
+    String code,
+    String hostToken,
+    int participantId,
+  ) async {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = hostToken.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Only the host can remove players.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+
+    final result = await session.db.transaction((tx) async {
+      final room = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.joinCode.equals(normalizedCode),
+        lockMode: LockMode.forUpdate,
+        transaction: tx,
+      );
+
+      if (room == null) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotFound,
+          message: 'Room "$normalizedCode" was not found.',
+        );
+      }
+
+      if (!RoomUtils.constantTimeEquals(room.hostToken, cleanedToken)) {
+        throw RoomException(
+          code: RoomErrorCode.unauthorized,
+          message: 'Only the host can remove players.',
+        );
+      }
+
+      final participant = await Participant.db.findFirstRow(
+        session,
+        where: (t) => t.id.equals(participantId) & t.roomId.equals(room.id!),
+        transaction: tx,
+      );
+
+      if (participant == null) {
+        throw RoomException(
+          code: RoomErrorCode.unauthorized,
+          message: 'Player not found in this room.',
+        );
+      }
+
+      final freedTileIndex = participant.tileIndex;
+      await Participant.db.deleteRow(session, participant, transaction: tx);
+
+      final remaining = await Participant.db.find(
+        session,
+        where: (t) => t.roomId.equals(room.id!),
+        orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
+        transaction: tx,
+      );
+
+      return (
+        freedTileIndex: freedTileIndex,
+        snapshot: _buildSnapshot(room, remaining, now),
+      );
+    });
+
+    final freedTile = result.freedTileIndex;
+    if (freedTile != null) {
+      await session.messages.postMessage(
+        StrokeRules.drawChannel(normalizedCode),
+        DrawingEvent(
+          type: DrawingEventType.tileCleared,
+          clearedTileIndex: freedTile,
+        ),
+      );
+    }
+
+    await session.messages.postMessage(
+      RoomUtils.roomChannel(normalizedCode),
+      result.snapshot,
+    );
+
+    return result.snapshot;
+  }
+
+  /// Verifies [hostToken] so a refreshed host browser restores the lobby, game,
+  /// or reveal screen without exposing tokens.
   Future<HostRoomSession> resumeHost(
     Session session,
     String code,
@@ -241,34 +512,30 @@ class RoomEndpoint extends Endpoint {
       );
     }
 
-    if (room.state == RoomState.ended) {
-      throw RoomException(
-        code: RoomErrorCode.roomEnded,
-        message: 'This room has already ended.',
-      );
-    }
+    final effectiveRoom = await _autoFinishIfExpired(session, room);
 
     final participants = await Participant.db.find(
       session,
-      where: (t) => t.roomId.equals(room.id!),
+      where: (t) => t.roomId.equals(effectiveRoom.id!),
       orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
     );
 
+    final now = DateTime.now().toUtc();
     return HostRoomSession(
-      joinCode: room.joinCode,
-      state: room.state,
-      createdAt: room.createdAt,
+      joinCode: effectiveRoom.joinCode,
+      state: effectiveRoom.state,
+      createdAt: effectiveRoom.createdAt,
       joinBaseUrl: RoomUtils.resolveJoinBaseUrl(
         session.serverpod.config.webServer,
       ),
-      snapshot: _buildSnapshot(room, participants),
+      snapshot: _buildSnapshot(effectiveRoom, participants, now),
     );
   }
 
   /// Validates input, adds a participant to a waiting or live room (assigning
   /// the first free tile to late joiners when available, else spectator),
   /// broadcasts the updated token-free snapshot, and returns the player's own
-  /// token. Ended rooms still reject joins.
+  /// token. Ended rooms reject joins.
   Future<JoinedRoom> joinRoom(
     Session session,
     String code,
@@ -293,9 +560,10 @@ class RoomEndpoint extends Endpoint {
 
     final playerToken = RoomUtils.generateToken();
     final now = DateTime.now().toUtc();
+    RoomSnapshot? expiredSnapshot;
 
     final result = await session.db.transaction((tx) async {
-      final room = await Room.db.findFirstRow(
+      var room = await Room.db.findFirstRow(
         session,
         where: (t) => t.joinCode.equals(normalizedCode),
         lockMode: LockMode.forUpdate,
@@ -309,6 +577,22 @@ class RoomEndpoint extends Endpoint {
         );
       }
 
+      if (_isExpired(room, now)) {
+        room = await Room.db.updateRow(
+          session,
+          room.copyWith(state: RoomState.ended, endedAt: now),
+          transaction: tx,
+        );
+        final existing = await Participant.db.find(
+          session,
+          where: (t) => t.roomId.equals(room!.id!),
+          orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
+          transaction: tx,
+        );
+        expiredSnapshot = _buildSnapshot(room, existing, now);
+        return null;
+      }
+
       if (room.state == RoomState.ended) {
         throw RoomException(
           code: RoomErrorCode.roomEnded,
@@ -318,7 +602,7 @@ class RoomEndpoint extends Endpoint {
 
       final existingPlayers = await Participant.db.find(
         session,
-        where: (t) => t.roomId.equals(room.id!),
+        where: (t) => t.roomId.equals(room!.id!),
         orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
         transaction: tx,
       );
@@ -367,7 +651,7 @@ class RoomEndpoint extends Endpoint {
       );
 
       final allParticipants = [...existingPlayers, inserted];
-      final snapshot = _buildSnapshot(room, allParticipants);
+      final snapshot = _buildSnapshot(room, allParticipants, now);
 
       final joined = JoinedRoom(
         joinCode: room.joinCode,
@@ -379,22 +663,36 @@ class RoomEndpoint extends Endpoint {
         rows: room.rows,
         cols: room.cols,
         tileIndex: inserted.tileIndex,
+        durationSeconds: room.durationSeconds,
+        endsAt: room.endsAt,
+        endedAt: room.endedAt,
+        serverNow: now,
       );
 
       return (snapshot: snapshot, joined: joined);
     });
 
-    // Broadcast AFTER commit so listeners never see uncommitted data.
+    if (expiredSnapshot != null) {
+      await session.messages.postMessage(
+        RoomUtils.roomChannel(normalizedCode),
+        expiredSnapshot!,
+      );
+      throw RoomException(
+        code: RoomErrorCode.roomEnded,
+        message: 'This room has already ended.',
+      );
+    }
+
     await session.messages.postMessage(
       RoomUtils.roomChannel(normalizedCode),
-      result.snapshot,
+      result!.snapshot,
     );
 
     return result.joined;
   }
 
   /// Verifies [playerToken] for [code] and returns only that player's own
-  /// assignment (tile index or spectator status), never exposing any token.
+  /// assignment (tile index, spectator status, and timer metadata).
   Future<PlayerAssignment> getMyTile(
     Session session,
     String code,
@@ -427,9 +725,12 @@ class RoomEndpoint extends Endpoint {
       );
     }
 
+    final effectiveRoom = await _autoFinishIfExpired(session, room);
+
     final participant = await Participant.db.findFirstRow(
       session,
-      where: (t) => t.roomId.equals(room.id!) & t.token.equals(cleanedToken),
+      where: (t) =>
+          t.roomId.equals(effectiveRoom.id!) & t.token.equals(cleanedToken),
     );
 
     if (participant == null ||
@@ -441,25 +742,29 @@ class RoomEndpoint extends Endpoint {
     }
 
     final isSpectator =
-        room.state == RoomState.live && participant.tileIndex == null;
+        effectiveRoom.state != RoomState.waiting &&
+        participant.tileIndex == null;
 
     return PlayerAssignment(
-      joinCode: room.joinCode,
-      state: room.state,
+      joinCode: effectiveRoom.joinCode,
+      state: effectiveRoom.state,
       nickname: participant.nickname,
       joinedAt: participant.joinedAt,
-      imageKey: room.imageKey,
-      rows: room.rows,
-      cols: room.cols,
+      imageKey: effectiveRoom.imageKey,
+      rows: effectiveRoom.rows,
+      cols: effectiveRoom.cols,
       tileIndex: participant.tileIndex,
       isSpectator: isSpectator,
+      durationSeconds: effectiveRoom.durationSeconds,
+      endsAt: effectiveRoom.endsAt,
+      endedAt: effectiveRoom.endedAt,
+      serverNow: DateTime.now().toUtc(),
     );
   }
 
-  /// Streams the current lobby state first (including `state`, `rows`, `cols`,
-  /// `imageKey`, `startedAt`, and each player's `tileIndex`) and then every
-  /// subsequent change, subscribing BEFORE the initial database read so no
-  /// events are missed.
+  /// Streams the current lobby state first (including `state`, timer fields,
+  /// `serverNow`, grid, `imageKey`, and each player's `tileIndex`) and then
+  /// every subsequent change without missing events.
   Stream<RoomSnapshot> watchRoom(Session session, String code) async* {
     final normalizedCode = RoomUtils.normalizeJoinCode(code);
     if (!RoomUtils.isValidJoinCode(normalizedCode)) {
@@ -470,8 +775,6 @@ class RoomEndpoint extends Endpoint {
     }
 
     final channel = RoomUtils.roomChannel(normalizedCode);
-    // Single-subscription controller buffers events emitted during the initial
-    // database query so nothing is lost between subscribe and first yield.
     final updates = StreamController<RoomSnapshot>();
     void onRoomUpdate(SerializableModel message) {
       if (message is RoomSnapshot && !updates.isClosed) {
@@ -499,10 +802,13 @@ class RoomEndpoint extends Endpoint {
         final signature = _snapshotSignature(update);
         final maxId = _maxPlayerId(update);
 
-        // Skip duplicates (already present in initial snapshot) and stale
-        // out-of-order messages from earlier commits.
         if (signature == lastSignature) continue;
-        if (update.state == lastState && maxId < lastMaxPlayerId) continue;
+        // Do not drop updates when a player was removed (fewer players).
+        if (update.state == lastState &&
+            maxId < lastMaxPlayerId &&
+            update.playerCount >= lastMaxPlayerId) {
+          continue;
+        }
 
         lastSignature = signature;
         lastMaxPlayerId = maxId;
@@ -512,36 +818,14 @@ class RoomEndpoint extends Endpoint {
       }
     } finally {
       session.messages.removeListener(channel, onRoomUpdate);
-      // Do not await close(): on a single-subscription controller that was
-      // never listened to (e.g. roomNotFound thrown before `await for`),
-      // awaiting close() waits forever and blocks emitting the error.
       if (!updates.isClosed) {
         unawaited(updates.close());
       }
     }
   }
 
-  Future<RoomSnapshot?> _fetchSnapshot(
-    Session session,
-    String normalizedCode,
-  ) async {
-    final room = await Room.db.findFirstRow(
-      session,
-      where: (t) => t.joinCode.equals(normalizedCode),
-    );
-    if (room == null) return null;
-
-    final participants = await Participant.db.find(
-      session,
-      where: (t) => t.roomId.equals(room.id!),
-      orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
-    );
-
-    return _buildSnapshot(room, participants);
-  }
-
   /// Validates and persists a drawing stroke for the verified player's own
-  /// tile, ignoring duplicate `clientStrokeId` values, then broadcasts it live.
+  /// tile, enforcing the `endsAt + 1s` timer limit and ignoring duplicates.
   Future<PublicStroke> addStroke(
     Session session,
     String code,
@@ -589,10 +873,20 @@ class RoomEndpoint extends Endpoint {
         message: 'The game has not started yet.',
       );
     }
+
+    final now = DateTime.now().toUtc();
     if (room.state == RoomState.ended) {
       throw RoomException(
         code: RoomErrorCode.roomEnded,
-        message: 'This room has already ended.',
+        message: 'This game has already ended.',
+      );
+    }
+
+    if (_isExpired(room, now)) {
+      await _autoFinishIfExpired(session, room);
+      throw RoomException(
+        code: RoomErrorCode.timeUp,
+        message: "Time's up! Drawing is locked.",
       );
     }
 
@@ -629,7 +923,6 @@ class RoomEndpoint extends Endpoint {
     }
 
     final normalizedColor = StrokeRules.normalizeColor(stroke.color);
-    final now = DateTime.now().toUtc();
 
     Stroke inserted;
     try {
@@ -665,15 +958,22 @@ class RoomEndpoint extends Endpoint {
     final publicStroke = _toPublicStroke(inserted);
     await session.messages.postMessage(
       StrokeRules.drawChannel(normalizedCode),
-      publicStroke,
+      DrawingEvent(
+        type: DrawingEventType.stroke,
+        stroke: publicStroke,
+      ),
     );
     return publicStroke;
   }
 
-  /// Streams saved strokes first and then every new stroke live without
-  /// missing events. Host receives all tiles; a player receives only their own
-  /// tile; spectators and unauthorized callers are rejected.
-  Stream<PublicStroke> watchStrokes(
+  /// Streams saved strokes first and then live `DrawingEvent`s (`stroke` and
+  /// `tileCleared`) without missing events.
+  ///
+  /// - While `waiting`/`live`: host sees all tiles; players see only their own
+  ///   tile; spectators and outsiders are rejected.
+  /// - Once `ended` (reveal): host, players, and spectators of that room may
+  ///   read all tiles; outsiders remain rejected.
+  Stream<DrawingEvent> watchDrawing(
     Session session,
     String code,
     String token,
@@ -695,29 +995,31 @@ class RoomEndpoint extends Endpoint {
     }
 
     final channel = StrokeRules.drawChannel(normalizedCode);
-    final updates = StreamController<PublicStroke>();
-    void onStroke(SerializableModel message) {
-      if (message is PublicStroke && !updates.isClosed) {
+    final updates = StreamController<DrawingEvent>();
+    void onEvent(SerializableModel message) {
+      if (message is DrawingEvent && !updates.isClosed) {
         updates.add(message);
       }
     }
 
-    // Subscribe BEFORE querying saved strokes so nothing is missed in between.
-    session.messages.addListener(channel, onStroke);
+    session.messages.addListener(channel, onEvent);
     try {
-      final room = await Room.db.findFirstRow(
+      final rawRoom = await Room.db.findFirstRow(
         session,
         where: (t) => t.joinCode.equals(normalizedCode),
       );
-      if (room == null) {
+      if (rawRoom == null) {
         throw RoomException(
           code: RoomErrorCode.roomNotFound,
           message: 'Room "$normalizedCode" was not found.',
         );
       }
 
+      final room = await _autoFinishIfExpired(session, rawRoom);
+      final isEnded = room.state == RoomState.ended;
       final isHost = RoomUtils.constantTimeEquals(room.hostToken, cleanedToken);
       int? allowedTileIndex;
+
       if (!isHost) {
         final participant = await Participant.db.findFirstRow(
           session,
@@ -731,13 +1033,15 @@ class RoomEndpoint extends Endpoint {
             message: 'Session is invalid.',
           );
         }
-        if (participant.tileIndex == null) {
-          throw RoomException(
-            code: RoomErrorCode.spectatorCannotDraw,
-            message: 'Spectators do not have a drawable tile.',
-          );
+        if (!isEnded) {
+          if (participant.tileIndex == null) {
+            throw RoomException(
+              code: RoomErrorCode.spectatorCannotDraw,
+              message: 'Spectators do not have a drawable tile.',
+            );
+          }
+          allowedTileIndex = participant.tileIndex!;
         }
-        allowedTileIndex = participant.tileIndex!;
       }
 
       final saved = await Stroke.db.find(
@@ -752,24 +1056,106 @@ class RoomEndpoint extends Endpoint {
       for (final stroke in saved) {
         final publicStroke = _toPublicStroke(stroke);
         if (seenIds.add(publicStroke.id)) {
-          yield publicStroke;
+          yield DrawingEvent(
+            type: DrawingEventType.stroke,
+            stroke: publicStroke,
+          );
         }
       }
 
       await for (final incoming in updates.stream) {
-        if (allowedTileIndex != null &&
-            incoming.tileIndex != allowedTileIndex) {
-          continue;
+        if (incoming.type == DrawingEventType.stroke) {
+          final stroke = incoming.stroke;
+          if (stroke == null) continue;
+          if (allowedTileIndex != null &&
+              stroke.tileIndex != allowedTileIndex) {
+            continue;
+          }
+          if (!seenIds.add(stroke.id)) continue;
+          yield incoming;
+        } else if (incoming.type == DrawingEventType.tileCleared) {
+          final clearedIndex = incoming.clearedTileIndex;
+          if (clearedIndex == null) continue;
+          if (allowedTileIndex != null && clearedIndex != allowedTileIndex) {
+            continue;
+          }
+          yield incoming;
         }
-        if (!seenIds.add(incoming.id)) continue;
-        yield incoming;
       }
     } finally {
-      session.messages.removeListener(channel, onStroke);
+      session.messages.removeListener(channel, onEvent);
       if (!updates.isClosed) {
         unawaited(updates.close());
       }
     }
+  }
+
+  /// Lazily transitions a live room to `ended` once `now > endsAt + 1s`.
+  Future<Room> _autoFinishIfExpired(Session session, Room room) async {
+    final now = DateTime.now().toUtc();
+    if (!_isExpired(room, now)) return room;
+
+    RoomSnapshot? broadcast;
+    final updated = await session.db.transaction((tx) async {
+      final locked = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.id.equals(room.id!),
+        lockMode: LockMode.forUpdate,
+        transaction: tx,
+      );
+      if (locked == null || !_isExpired(locked, now)) {
+        return locked ?? room;
+      }
+      final finished = await Room.db.updateRow(
+        session,
+        locked.copyWith(state: RoomState.ended, endedAt: now),
+        transaction: tx,
+      );
+      final participants = await Participant.db.find(
+        session,
+        where: (t) => t.roomId.equals(finished.id!),
+        orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
+        transaction: tx,
+      );
+      broadcast = _buildSnapshot(finished, participants, now);
+      return finished;
+    });
+
+    if (broadcast != null) {
+      await session.messages.postMessage(
+        RoomUtils.roomChannel(room.joinCode),
+        broadcast!,
+      );
+    }
+
+    return updated;
+  }
+
+  static bool _isExpired(Room room, DateTime now) {
+    final endsAt = room.endsAt;
+    if (room.state != RoomState.live || endsAt == null) return false;
+    return now.isAfter(endsAt.add(RoomImages.strokeGracePeriod));
+  }
+
+  Future<RoomSnapshot?> _fetchSnapshot(
+    Session session,
+    String normalizedCode,
+  ) async {
+    final room = await Room.db.findFirstRow(
+      session,
+      where: (t) => t.joinCode.equals(normalizedCode),
+    );
+    if (room == null) return null;
+
+    final effectiveRoom = await _autoFinishIfExpired(session, room);
+
+    final participants = await Participant.db.find(
+      session,
+      where: (t) => t.roomId.equals(effectiveRoom.id!),
+      orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
+    );
+
+    return _buildSnapshot(effectiveRoom, participants, DateTime.now().toUtc());
   }
 
   static PublicStroke _toPublicStroke(Stroke stroke) => PublicStroke(
@@ -785,6 +1171,7 @@ class RoomEndpoint extends Endpoint {
   static RoomSnapshot _buildSnapshot(
     Room room,
     List<Participant> participants,
+    DateTime serverNow,
   ) {
     final players = participants.map(_toLobbyPlayer).toList();
     return RoomSnapshot(
@@ -796,6 +1183,10 @@ class RoomEndpoint extends Endpoint {
       rows: room.rows,
       cols: room.cols,
       startedAt: room.startedAt,
+      durationSeconds: room.durationSeconds,
+      endsAt: room.endsAt,
+      endedAt: room.endedAt,
+      serverNow: serverNow,
     );
   }
 
@@ -811,7 +1202,9 @@ class RoomEndpoint extends Endpoint {
         .map((p) => '${p.id}:${p.tileIndex ?? -1}')
         .join(',');
     return '${snapshot.state.name}|${snapshot.imageKey ?? ''}|'
-        '${snapshot.rows ?? 0}x${snapshot.cols ?? 0}|$playerPairs';
+        '${snapshot.rows ?? 0}x${snapshot.cols ?? 0}|'
+        '${snapshot.endsAt?.millisecondsSinceEpoch ?? 0}|'
+        '${snapshot.endedAt?.millisecondsSinceEpoch ?? 0}|$playerPairs';
   }
 
   static int _maxPlayerId(RoomSnapshot snapshot) {

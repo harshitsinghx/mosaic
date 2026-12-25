@@ -87,6 +87,10 @@ class _JoinRoomScreenState extends ConsumerState<JoinRoomScreen> {
           cols: joined.cols,
           tileIndex: joined.tileIndex,
           isSpectator: joined.tileIndex == null,
+          durationSeconds: joined.durationSeconds,
+          endsAt: joined.endsAt,
+          endedAt: joined.endedAt,
+          serverNow: joined.serverNow,
         );
         await Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(

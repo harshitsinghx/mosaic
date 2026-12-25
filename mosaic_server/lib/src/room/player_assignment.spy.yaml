@@ -9,3 +9,7 @@ fields:
   cols: int?
   tileIndex: int?
   isSpectator: bool
+  durationSeconds: int?
+  endsAt: DateTime?
+  endedAt: DateTime?
+  serverNow: DateTime

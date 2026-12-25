@@ -10,6 +10,9 @@ fields:
   rows: int?
   cols: int?
   startedAt: DateTime?
+  durationSeconds: int?
+  endsAt: DateTime?
+  endedAt: DateTime?
 indexes:
   room_created_at_idx:
     fields: createdAt

@@ -1,0 +1,5 @@
+class: DrawingEvent
+fields:
+  type: DrawingEventType
+  stroke: PublicStroke?
+  clearedTileIndex: int?

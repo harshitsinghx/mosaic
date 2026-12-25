@@ -12,3 +12,6 @@ values:
   - notEnoughPlayers
   - invalidStroke
   - spectatorCannotDraw
+  - invalidDuration
+  - timeUp
+  - invalidTile

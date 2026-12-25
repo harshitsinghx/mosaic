@@ -11,6 +11,7 @@ import 'screens/host_lobby_screen.dart';
 import 'screens/join_room_screen.dart';
 import 'screens/player_tile_screen.dart';
 import 'screens/player_waiting_screen.dart';
+import 'screens/reveal_screen.dart';
 import 'state/room_providers.dart';
 import 'state/session_storage.dart';
 import 'theme/mosaic_theme.dart';
@@ -84,6 +85,19 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
           saved.token,
         );
         if (!mounted) return;
+        if (session.state == RoomState.ended) {
+          setState(
+            () => _resolvedHome = RevealScreen(
+              joinCode: session.joinCode,
+              token: saved.token,
+              isHost: true,
+              rows: session.snapshot.rows ?? 2,
+              cols: session.snapshot.cols ?? 2,
+              imageKey: session.snapshot.imageKey,
+            ),
+          );
+          return;
+        }
         if (session.state == RoomState.live) {
           setState(
             () => _resolvedHome = HostGameScreen(
@@ -104,16 +118,23 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
         return;
       }
 
-      // Player recovery.
+      // Player / spectator recovery.
       final assignment = await client.room.getMyTile(
         saved.joinCode,
         saved.token,
       );
       if (!mounted) return;
       if (assignment.state == RoomState.ended) {
-        await SessionStorage.clear();
-        if (!mounted) return;
-        setState(() => _resolvedHome = const HomeScreen());
+        setState(
+          () => _resolvedHome = RevealScreen(
+            joinCode: assignment.joinCode,
+            token: saved.token,
+            isHost: false,
+            rows: assignment.rows ?? 2,
+            cols: assignment.cols ?? 2,
+            imageKey: assignment.imageKey,
+          ),
+        );
         return;
       }
       if (assignment.state == RoomState.live) {
@@ -138,6 +159,10 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
         rows: assignment.rows,
         cols: assignment.cols,
         tileIndex: assignment.tileIndex,
+        durationSeconds: assignment.durationSeconds,
+        endsAt: assignment.endsAt,
+        endedAt: assignment.endedAt,
+        serverNow: assignment.serverNow,
       );
       setState(
         () => _resolvedHome = PlayerWaitingScreen(joinedRoom: joined),

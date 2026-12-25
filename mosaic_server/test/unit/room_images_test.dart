@@ -13,6 +13,15 @@ void main() {
       expect(RoomImages.isValidImageKey(''), isFalse);
     });
 
+    test('allows only 60, 90, and 120 second round durations', () {
+      expect(RoomImages.allowedDurations, [60, 90, 120]);
+      expect(RoomImages.isValidDuration(60), isTrue);
+      expect(RoomImages.isValidDuration(90), isTrue);
+      expect(RoomImages.isValidDuration(120), isTrue);
+      expect(RoomImages.isValidDuration(30), isFalse);
+      expect(RoomImages.isValidDuration(180), isFalse);
+    });
+
     test('chooseGrid picks smallest grid for 2..17+ players', () {
       expect(RoomImages.chooseGrid(2), (rows: 2, cols: 2));
       expect(RoomImages.chooseGrid(4), (rows: 2, cols: 2));

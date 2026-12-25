@@ -11,13 +11,16 @@ import '../state/drawing_provider.dart';
 import '../state/room_providers.dart';
 import '../state/session_storage.dart';
 import '../theme/mosaic_theme.dart';
+import '../widgets/countdown_pill.dart';
 import '../widgets/mosaic_surface.dart';
 import '../widgets/stroke_canvas.dart';
 import 'home_screen.dart';
+import 'reveal_screen.dart';
 
 /// Displays either a player's interactive live drawing canvas (with faint tile
-/// guide toggle, 8 colours, 3 brush sizes, and eraser) or a friendly
-/// spectator message.
+/// guide toggle, 8 colours, 3 brush sizes, eraser, and server-synced timer) or
+/// a friendly spectator message. Transitions automatically to [RevealScreen]
+/// when the game ends.
 class PlayerTileScreen extends ConsumerStatefulWidget {
   final String joinCode;
   final String playerToken;
@@ -44,14 +47,14 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   PlayerAssignment? _assignment;
   String? _errorMessage;
   bool _isLoading = false;
+  bool _navigatedToReveal = false;
+  bool _timeLocked = false;
 
-  // Drawing tool state.
   String _selectedColor = DrawingPalette.colors.first.hex;
   bool _isEraser = false;
   double _selectedWidth = DrawingPalette.brushSizes[1].width;
   bool _showGuide = true;
 
-  // Active gesture + segment batching state.
   bool _isDrawing = false;
   String _strokePrefix = '';
   int _strokeCounter = 0;
@@ -59,7 +62,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   List<StrokePoint> _activePoints = [];
   Timer? _flushTimer;
 
-  // Locally drawn segments shown immediately while awaiting server ack.
+  int _lastClearVersion = 0;
   final List<RenderStroke> _pendingStrokes = [];
   Future<void> _sendChain = Future<void>.value();
   String? _sendError;
@@ -98,6 +101,14 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
           .room
           .getMyTile(widget.joinCode, widget.playerToken);
       if (!mounted) return;
+      if (result.state == RoomState.ended) {
+        _openReveal(
+          rows: result.rows ?? 2,
+          cols: result.cols ?? 2,
+          imageKey: result.imageKey,
+        );
+        return;
+      }
       setState(() {
         _assignment = result;
         _isLoading = false;
@@ -106,14 +117,8 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       if (!mounted) return;
       if (error.code == RoomErrorCode.unauthorized ||
           error.code == RoomErrorCode.roomNotFound ||
-          error.code == RoomErrorCode.roomEnded ||
           error.code == RoomErrorCode.invalidCode) {
-        await SessionStorage.clear();
-        if (!mounted) return;
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
-          (_) => false,
-        );
+        await _handleRemovedOrInvalid(error.message);
         return;
       }
       setState(() {
@@ -129,7 +134,50 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     }
   }
 
+  Future<void> _handleRemovedOrInvalid(String message) async {
+    await SessionStorage.clear();
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
+      (_) => false,
+    );
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          message.contains('invalid')
+              ? 'You were removed from the room.'
+              : message,
+        ),
+      ),
+    );
+  }
+
+  void _openReveal({
+    required int rows,
+    required int cols,
+    required String? imageKey,
+  }) {
+    if (_navigatedToReveal || !mounted) return;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _navigatedToReveal = true;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => RevealScreen(
+          joinCode: widget.joinCode,
+          token: widget.playerToken,
+          isHost: false,
+          rows: rows,
+          cols: cols,
+          imageKey: imageKey,
+        ),
+      ),
+    );
+  }
+
   void _startStroke(Offset localPosition, Size size) {
+    if (_timeLocked) return;
     final normalized = DrawingPalette.normalizePoint(
       localPosition: localPosition,
       size: size,
@@ -152,7 +200,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   }
 
   void _extendStroke(Offset localPosition, Size size) {
-    if (!_isDrawing) return;
+    if (!_isDrawing || _timeLocked) return;
     final normalized = DrawingPalette.normalizePoint(
       localPosition: localPosition,
       size: size,
@@ -191,7 +239,6 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
 
   void _flushActiveSegment({required bool isFinal}) {
     if (_activePoints.isEmpty) return;
-    // Avoid sending a 1-point continuation segment mid-stroke when idle.
     if (!isFinal && _activePoints.length < 2) return;
 
     final batchPoints = List<StrokePoint>.from(_activePoints);
@@ -211,7 +258,6 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
 
     setState(() {
       _pendingStrokes.add(renderStroke);
-      // Overlap last point so consecutive segments join smoothly with no gap.
       _activePoints = isFinal ? [] : [batchPoints.last];
     });
 
@@ -235,6 +281,23 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       ref.read(drawingProvider(_drawingKey).notifier).recordStroke(saved);
       setState(() {
         _pendingStrokes.removeWhere((s) => s.key == pendingKey);
+      });
+    } on RoomException catch (error) {
+      if (!mounted) return;
+      if (error.code == RoomErrorCode.unauthorized) {
+        await _handleRemovedOrInvalid(error.message);
+        return;
+      }
+      if (error.code == RoomErrorCode.timeUp ||
+          error.code == RoomErrorCode.roomEnded) {
+        setState(() {
+          _timeLocked = true;
+          _pendingStrokes.removeWhere((s) => s.key == pendingKey);
+        });
+        return;
+      }
+      setState(() {
+        _sendError = error.message;
       });
     } catch (error) {
       if (!mounted) return;
@@ -264,6 +327,49 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
 
     final drawing = canDraw ? ref.watch(drawingProvider(_drawingKey)) : null;
 
+    // React to game ending (reveal) and player removal.
+    ref.listen<LobbyState>(lobbyProvider(widget.joinCode), (prev, next) {
+      final snap = next.snapshot;
+      if (snap == null) return;
+      if (snap.state == RoomState.ended) {
+        _openReveal(
+          rows: snap.rows ?? assignment?.rows ?? 2,
+          cols: snap.cols ?? assignment?.cols ?? 2,
+          imageKey: snap.imageKey ?? assignment?.imageKey,
+        );
+        return;
+      }
+      final stillPresent = snap.players.any(
+        (p) => p.nickname.toLowerCase() == widget.nickname.toLowerCase(),
+      );
+      if (next.status == LobbyStatusKind.live && !stillPresent) {
+        unawaited(_handleRemovedOrInvalid('You were removed from the room.'));
+      }
+    });
+
+    if (canDraw) {
+      ref.listen<DrawingState>(drawingProvider(_drawingKey), (prev, next) {
+        if (next.isFatalError) {
+          unawaited(
+            _handleRemovedOrInvalid(
+              next.errorMessage ?? 'You were removed from the room.',
+            ),
+          );
+          return;
+        }
+        final tileIdx = assignment.tileIndex!;
+        final ver = next.clearVersionForTile(tileIdx);
+        if (ver != _lastClearVersion) {
+          _lastClearVersion = ver;
+          setState(() {
+            _pendingStrokes.clear();
+            _activePoints = [];
+          });
+        }
+      });
+    }
+
+    final endsAt = lobby.snapshot?.endsAt ?? assignment?.endsAt;
     final isReconnecting =
         lobby.status == LobbyStatusKind.reconnecting ||
         (drawing?.status == LobbyStatusKind.reconnecting);
@@ -277,15 +383,15 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
                 child: Row(
                   children: [
                     MosaicBackButton(onPressed: _leaveRoom),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                        horizontal: 10,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
                         color: MosaicColors.marigoldSoft,
@@ -294,10 +400,21 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                       ),
                       child: Text(
                         widget.joinCode,
-                        style: monoCodeStyle(fontSize: 15, letterSpacing: 2.5),
+                        style: monoCodeStyle(fontSize: 13, letterSpacing: 2),
                       ),
                     ),
                     const Spacer(),
+                    if (endsAt != null) ...[
+                      CountdownPill(
+                        endsAt: endsAt,
+                        serverOffset: lobby.serverOffset,
+                        onExpired: () {
+                          _endStroke();
+                          setState(() => _timeLocked = true);
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     ConnectionPill(
                       status: hasError
                           ? LobbyStatusKind.error
@@ -343,6 +460,15 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                                       .retry();
                                 }
                               },
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          if (_timeLocked) ...[
+                            const StatusBanner(
+                              icon: Icons.lock_clock_rounded,
+                              backgroundColor: MosaicColors.marigoldSoft,
+                              textColor: MosaicColors.ink,
+                              message: "Time's up! Waiting for the reveal…",
                             ),
                             const SizedBox(height: 12),
                           ],
@@ -431,7 +557,9 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     final coords = GamePictures.tileCoords(tileIndex: tileIndex, cols: cols);
     final picture = GamePictures.byKey(assignment.imageKey);
 
-    final confirmed = drawing?.strokesForTile(tileIndex) ?? const [];
+    final confirmed = (drawing?.strokesForTile(tileIndex) ?? const [])
+        .map(RenderStroke.fromPublic)
+        .toList();
     final confirmedKeys = confirmed.map((s) => s.key).toSet();
     final combinedStrokes = <RenderStroke>[
       ...confirmed,
@@ -526,12 +654,18 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                     );
                     return GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onPanDown: (details) =>
-                          _startStroke(details.localPosition, canvasSize),
-                      onPanUpdate: (details) =>
-                          _extendStroke(details.localPosition, canvasSize),
-                      onPanEnd: (_) => _endStroke(),
-                      onPanCancel: _endStroke,
+                      onPanDown: _timeLocked
+                          ? null
+                          : (details) =>
+                                _startStroke(details.localPosition, canvasSize),
+                      onPanUpdate: _timeLocked
+                          ? null
+                          : (details) => _extendStroke(
+                              details.localPosition,
+                              canvasSize,
+                            ),
+                      onPanEnd: _timeLocked ? null : (_) => _endStroke(),
+                      onPanCancel: _timeLocked ? null : _endStroke,
                       child: StrokeCanvas(
                         strokes: combinedStrokes,
                         activeStroke: activeStroke,
@@ -549,7 +683,6 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          // Guide toggle + brush sizes + eraser.
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -589,7 +722,6 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          // 8-colour swatch row.
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [

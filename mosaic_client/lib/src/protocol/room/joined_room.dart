@@ -25,6 +25,10 @@ abstract class JoinedRoom
     this.rows,
     this.cols,
     this.tileIndex,
+    this.durationSeconds,
+    this.endsAt,
+    this.endedAt,
+    required this.serverNow,
   });
 
   factory JoinedRoom({
@@ -37,6 +41,10 @@ abstract class JoinedRoom
     int? rows,
     int? cols,
     int? tileIndex,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
+    required DateTime serverNow,
   }) = _JoinedRoomImpl;
 
   factory JoinedRoom.fromJson(Map<String, dynamic> jsonSerialization) {
@@ -54,6 +62,16 @@ abstract class JoinedRoom
       rows: jsonSerialization['rows'] as int?,
       cols: jsonSerialization['cols'] as int?,
       tileIndex: jsonSerialization['tileIndex'] as int?,
+      durationSeconds: jsonSerialization['durationSeconds'] as int?,
+      endsAt: jsonSerialization['endsAt'] == null
+          ? null
+          : _isc.DateTimeJsonExtension.fromJson(jsonSerialization['endsAt']),
+      endedAt: jsonSerialization['endedAt'] == null
+          ? null
+          : _isc.DateTimeJsonExtension.fromJson(jsonSerialization['endedAt']),
+      serverNow: _isc.DateTimeJsonExtension.fromJson(
+        jsonSerialization['serverNow'],
+      ),
     );
   }
 
@@ -75,6 +93,14 @@ abstract class JoinedRoom
 
   int? tileIndex;
 
+  int? durationSeconds;
+
+  DateTime? endsAt;
+
+  DateTime? endedAt;
+
+  DateTime serverNow;
+
   /// Returns a shallow copy of this [JoinedRoom]
   /// with some or all fields replaced by the given arguments.
   @_isc.useResult
@@ -88,6 +114,10 @@ abstract class JoinedRoom
     int? rows,
     int? cols,
     int? tileIndex,
+    int? durationSeconds,
+    DateTime? endsAt = const _isc.$UndefinedDateTime(),
+    DateTime? endedAt = const _isc.$UndefinedDateTime(),
+    DateTime? serverNow,
   });
   @override
   Map<String, dynamic> toJson() {
@@ -102,6 +132,10 @@ abstract class JoinedRoom
       if (rows != null) 'rows': rows,
       if (cols != null) 'cols': cols,
       if (tileIndex != null) 'tileIndex': tileIndex,
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
+      'serverNow': serverNow.toJson(),
     };
   }
 
@@ -118,6 +152,10 @@ abstract class JoinedRoom
       if (rows != null) 'rows': rows,
       if (cols != null) 'cols': cols,
       if (tileIndex != null) 'tileIndex': tileIndex,
+      if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (endsAt != null) 'endsAt': endsAt?.toJson(),
+      if (endedAt != null) 'endedAt': endedAt?.toJson(),
+      'serverNow': serverNow.toJson(),
     };
   }
 
@@ -140,6 +178,10 @@ class _JoinedRoomImpl extends JoinedRoom {
     int? rows,
     int? cols,
     int? tileIndex,
+    int? durationSeconds,
+    DateTime? endsAt,
+    DateTime? endedAt,
+    required DateTime serverNow,
   }) : super._(
          joinCode: joinCode,
          state: state,
@@ -150,6 +192,10 @@ class _JoinedRoomImpl extends JoinedRoom {
          rows: rows,
          cols: cols,
          tileIndex: tileIndex,
+         durationSeconds: durationSeconds,
+         endsAt: endsAt,
+         endedAt: endedAt,
+         serverNow: serverNow,
        );
 
   /// Returns a shallow copy of this [JoinedRoom]
@@ -166,6 +212,10 @@ class _JoinedRoomImpl extends JoinedRoom {
     Object? rows = _Undefined,
     Object? cols = _Undefined,
     Object? tileIndex = _Undefined,
+    Object? durationSeconds = _Undefined,
+    DateTime? endsAt = const _isc.$UndefinedDateTime(),
+    DateTime? endedAt = const _isc.$UndefinedDateTime(),
+    DateTime? serverNow,
   }) {
     return JoinedRoom(
       joinCode: joinCode ?? this.joinCode,
@@ -177,6 +227,12 @@ class _JoinedRoomImpl extends JoinedRoom {
       rows: rows is int? ? rows : this.rows,
       cols: cols is int? ? cols : this.cols,
       tileIndex: tileIndex is int? ? tileIndex : this.tileIndex,
+      durationSeconds: durationSeconds is int?
+          ? durationSeconds
+          : this.durationSeconds,
+      endsAt: endsAt is _isc.UndefinedSentinel ? this.endsAt : endsAt,
+      endedAt: endedAt is _isc.UndefinedSentinel ? this.endedAt : endedAt,
+      serverNow: serverNow ?? this.serverNow,
     );
   }
 }

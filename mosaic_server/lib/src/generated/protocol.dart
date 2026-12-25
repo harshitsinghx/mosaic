@@ -19,6 +19,8 @@ import 'package:serverpod_auth_idp_server/serverpod_auth_idp_server.dart'
     as _iais;
 import 'greetings/greeting.dart' as _izw8z7ou;
 import 'room/created_room.dart' as _i7v7tb8j;
+import 'room/drawing_event.dart' as _ihnq9ypz;
+import 'room/drawing_event_type.dart' as _iizcvvbx;
 import 'room/host_room_session.dart' as _i02rzcct;
 import 'room/joined_room.dart' as _iobzbk4t;
 import 'room/lobby_player.dart' as _idab5zy1;
@@ -35,6 +37,8 @@ import 'room/stroke_input.dart' as _im9w90d3;
 import 'room/stroke_point.dart' as _ia1epquo;
 export 'greetings/greeting.dart';
 export 'room/created_room.dart';
+export 'room/drawing_event.dart';
+export 'room/drawing_event_type.dart';
 export 'room/host_room_session.dart';
 export 'room/joined_room.dart';
 export 'room/lobby_player.dart';
@@ -65,6 +69,8 @@ class Protocol extends _is.DatabaseSerializationManager
         types: const [
           _is.getType<_izw8z7ou.Greeting>,
           _is.getType<_i7v7tb8j.CreatedRoom>,
+          _is.getType<_ihnq9ypz.DrawingEvent>,
+          _is.getType<_iizcvvbx.DrawingEventType>,
           _is.getType<_i02rzcct.HostRoomSession>,
           _is.getType<_iobzbk4t.JoinedRoom>,
           _is.getType<_idab5zy1.LobbyPlayer>,
@@ -81,6 +87,8 @@ class Protocol extends _is.DatabaseSerializationManager
           _is.getType<_ia1epquo.StrokePoint>,
           _is.getType<_izw8z7ou.Greeting?>,
           _is.getType<_i7v7tb8j.CreatedRoom?>,
+          _is.getType<_ihnq9ypz.DrawingEvent?>,
+          _is.getType<_iizcvvbx.DrawingEventType?>,
           _is.getType<_i02rzcct.HostRoomSession?>,
           _is.getType<_iobzbk4t.JoinedRoom?>,
           _is.getType<_idab5zy1.LobbyPlayer?>,
@@ -106,6 +114,8 @@ class Protocol extends _is.DatabaseSerializationManager
         classNames: const [
           'Greeting',
           'CreatedRoom',
+          'DrawingEvent',
+          'DrawingEventType',
           'HostRoomSession',
           'JoinedRoom',
           'LobbyPlayer',
@@ -298,6 +308,24 @@ class Protocol extends _is.DatabaseSerializationManager
         ),
         _isp.ColumnDefinition(
           name: 'startedAt',
+          columnType: _isp.ColumnType.timestampWithoutTimeZone,
+          isNullable: true,
+          dartType: 'DateTime?',
+        ),
+        _isp.ColumnDefinition(
+          name: 'durationSeconds',
+          columnType: _isp.ColumnType.bigint,
+          isNullable: true,
+          dartType: 'int?',
+        ),
+        _isp.ColumnDefinition(
+          name: 'endsAt',
+          columnType: _isp.ColumnType.timestampWithoutTimeZone,
+          isNullable: true,
+          dartType: 'DateTime?',
+        ),
+        _isp.ColumnDefinition(
+          name: 'endedAt',
           columnType: _isp.ColumnType.timestampWithoutTimeZone,
           isNullable: true,
           dartType: 'DateTime?',
@@ -497,6 +525,12 @@ class Protocol extends _is.DatabaseSerializationManager
     if (t == _i7v7tb8j.CreatedRoom) {
       return _i7v7tb8j.CreatedRoom.fromJson(data) as T;
     }
+    if (t == _ihnq9ypz.DrawingEvent) {
+      return _ihnq9ypz.DrawingEvent.fromJson(data) as T;
+    }
+    if (t == _iizcvvbx.DrawingEventType) {
+      return _iizcvvbx.DrawingEventType.fromJson(data) as T;
+    }
     if (t == _i02rzcct.HostRoomSession) {
       return _i02rzcct.HostRoomSession.fromJson(data) as T;
     }
@@ -544,6 +578,13 @@ class Protocol extends _is.DatabaseSerializationManager
     }
     if (t == _is.getType<_i7v7tb8j.CreatedRoom?>()) {
       return (data != null ? _i7v7tb8j.CreatedRoom.fromJson(data) : null) as T;
+    }
+    if (t == _is.getType<_ihnq9ypz.DrawingEvent?>()) {
+      return (data != null ? _ihnq9ypz.DrawingEvent.fromJson(data) : null) as T;
+    }
+    if (t == _is.getType<_iizcvvbx.DrawingEventType?>()) {
+      return (data != null ? _iizcvvbx.DrawingEventType.fromJson(data) : null)
+          as T;
     }
     if (t == _is.getType<_i02rzcct.HostRoomSession?>()) {
       return (data != null ? _i02rzcct.HostRoomSession.fromJson(data) : null)
@@ -620,6 +661,8 @@ class Protocol extends _is.DatabaseSerializationManager
     return switch (type) {
       _izw8z7ou.Greeting => 'Greeting',
       _i7v7tb8j.CreatedRoom => 'CreatedRoom',
+      _ihnq9ypz.DrawingEvent => 'DrawingEvent',
+      _iizcvvbx.DrawingEventType => 'DrawingEventType',
       _i02rzcct.HostRoomSession => 'HostRoomSession',
       _iobzbk4t.JoinedRoom => 'JoinedRoom',
       _idab5zy1.LobbyPlayer => 'LobbyPlayer',
@@ -652,6 +695,10 @@ class Protocol extends _is.DatabaseSerializationManager
         return 'Greeting';
       case _i7v7tb8j.CreatedRoom():
         return 'CreatedRoom';
+      case _ihnq9ypz.DrawingEvent():
+        return 'DrawingEvent';
+      case _iizcvvbx.DrawingEventType():
+        return 'DrawingEventType';
       case _i02rzcct.HostRoomSession():
         return 'HostRoomSession';
       case _iobzbk4t.JoinedRoom():
@@ -711,6 +758,12 @@ class Protocol extends _is.DatabaseSerializationManager
     }
     if (dataClassName == 'CreatedRoom') {
       return deserialize<_i7v7tb8j.CreatedRoom>(data['data']);
+    }
+    if (dataClassName == 'DrawingEvent') {
+      return deserialize<_ihnq9ypz.DrawingEvent>(data['data']);
+    }
+    if (dataClassName == 'DrawingEventType') {
+      return deserialize<_iizcvvbx.DrawingEventType>(data['data']);
     }
     if (dataClassName == 'HostRoomSession') {
       return deserialize<_i02rzcct.HostRoomSession>(data['data']);

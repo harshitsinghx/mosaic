@@ -4,17 +4,18 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mosaic_client/mosaic_client.dart';
 
+import '../config/round_timer.dart';
 import '../widgets/mosaic_surface.dart';
-import '../widgets/stroke_canvas.dart';
 import 'room_providers.dart';
 
-/// Auth parameters identifying a live `watchStrokes` subscription.
+/// Manages live drawing events (`stroke` and `tileCleared`) grouped by tile,
+/// with deduplication and exponential-backoff reconnection.
 typedef DrawingStreamKey = ({String joinCode, String token});
 
-/// Holds confirmed strokes grouped by `tileIndex` plus stream health state.
 class DrawingState {
   final LobbyStatusKind status;
-  final Map<int, List<RenderStroke>> strokesByTile;
+  final Map<int, List<PublicStroke>> strokesByTile;
+  final Map<int, int> clearVersions;
   final String? errorMessage;
   final int reconnectAttempt;
   final bool isFatalError;
@@ -22,17 +23,21 @@ class DrawingState {
   const DrawingState({
     this.status = LobbyStatusKind.connecting,
     this.strokesByTile = const {},
+    this.clearVersions = const {},
     this.errorMessage,
     this.reconnectAttempt = 0,
     this.isFatalError = false,
   });
 
-  List<RenderStroke> strokesForTile(int tileIndex) =>
+  List<PublicStroke> strokesForTile(int tileIndex) =>
       strokesByTile[tileIndex] ?? const [];
+
+  int clearVersionForTile(int tileIndex) => clearVersions[tileIndex] ?? 0;
 
   DrawingState copyWith({
     LobbyStatusKind? status,
-    Map<int, List<RenderStroke>>? strokesByTile,
+    Map<int, List<PublicStroke>>? strokesByTile,
+    Map<int, int>? clearVersions,
     String? errorMessage,
     bool clearError = false,
     int? reconnectAttempt,
@@ -41,6 +46,7 @@ class DrawingState {
     return DrawingState(
       status: status ?? this.status,
       strokesByTile: strokesByTile ?? this.strokesByTile,
+      clearVersions: clearVersions ?? this.clearVersions,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       reconnectAttempt: reconnectAttempt ?? this.reconnectAttempt,
       isFatalError: isFatalError ?? this.isFatalError,
@@ -48,8 +54,6 @@ class DrawingState {
   }
 }
 
-/// Manages a live `watchStrokes` stream with exponential-backoff reconnection
-/// and stroke deduplication so host and player canvases stay perfectly synced.
 final drawingProvider = NotifierProvider.autoDispose
     .family<DrawingNotifier, DrawingState, DrawingStreamKey>(
       DrawingNotifier.new,
@@ -60,7 +64,7 @@ class DrawingNotifier extends Notifier<DrawingState> {
 
   final DrawingStreamKey streamKey;
 
-  StreamSubscription<PublicStroke>? _subscription;
+  StreamSubscription<DrawingEvent>? _subscription;
   Timer? _reconnectTimer;
   final Set<String> _seenKeys = {};
   bool _disposed = false;
@@ -74,18 +78,31 @@ class DrawingNotifier extends Notifier<DrawingState> {
     return const DrawingState();
   }
 
-  /// Adds a confirmed stroke immediately (e.g. from `addStroke` return) without
-  /// waiting for the echo over the stream. Duplicates are ignored safely.
+  /// Adds a confirmed stroke immediately without waiting for the stream echo.
   void recordStroke(PublicStroke stroke) {
     final key = '${stroke.tileIndex}:${stroke.clientStrokeId}';
     if (!_seenKeys.add(key)) return;
 
-    final nextMap = Map<int, List<RenderStroke>>.from(state.strokesByTile);
-    final list = List<RenderStroke>.from(nextMap[stroke.tileIndex] ?? const []);
-    list.add(RenderStroke.fromPublic(stroke));
+    final nextMap = Map<int, List<PublicStroke>>.from(state.strokesByTile);
+    final list = List<PublicStroke>.from(nextMap[stroke.tileIndex] ?? const []);
+    list.add(stroke);
     nextMap[stroke.tileIndex] = list;
 
     state = state.copyWith(strokesByTile: nextMap);
+  }
+
+  /// Clears all strokes for [tileIndex] when host clears a tile or removes a player.
+  void clearTile(int tileIndex) {
+    _seenKeys.removeWhere((k) => k.startsWith('$tileIndex:'));
+    final nextMap = Map<int, List<PublicStroke>>.from(state.strokesByTile)
+      ..remove(tileIndex);
+    final nextVersions = Map<int, int>.from(state.clearVersions);
+    nextVersions[tileIndex] = (nextVersions[tileIndex] ?? 0) + 1;
+
+    state = state.copyWith(
+      strokesByTile: nextMap,
+      clearVersions: nextVersions,
+    );
   }
 
   void retry() {
@@ -114,10 +131,10 @@ class DrawingNotifier extends Notifier<DrawingState> {
     final stream = ref
         .read(serverClientProvider)
         .room
-        .watchStrokes(streamKey.joinCode, streamKey.token);
+        .watchDrawing(streamKey.joinCode, streamKey.token);
 
     _subscription = stream.listen(
-      (stroke) {
+      (event) {
         if (_disposed) return;
         state = state.copyWith(
           status: LobbyStatusKind.live,
@@ -125,7 +142,12 @@ class DrawingNotifier extends Notifier<DrawingState> {
           reconnectAttempt: 0,
           isFatalError: false,
         );
-        recordStroke(stroke);
+        if (event.type == DrawingEventType.stroke && event.stroke != null) {
+          recordStroke(event.stroke!);
+        } else if (event.type == DrawingEventType.tileCleared &&
+            event.clearedTileIndex != null) {
+          clearTile(event.clearedTileIndex!);
+        }
       },
       onError: (Object error) {
         if (_disposed) return;
@@ -174,3 +196,11 @@ class DrawingNotifier extends Notifier<DrawingState> {
     _subscription = null;
   }
 }
+
+/// Converts a server-skew-corrected countdown into a crisp pill color helper.
+bool isUrgentTime(Duration remaining) =>
+    remaining.inSeconds <= 10 && remaining > Duration.zero;
+
+/// Convenience helper for updating clock offset when a snapshot arrives.
+Duration serverOffsetFromSnapshot(RoomSnapshot snapshot) =>
+    RoundTimer.computeServerOffset(serverNow: snapshot.serverNow);
