@@ -1,0 +1,18 @@
+class: Stroke
+table: stroke
+serverOnly: true
+fields:
+  roomId: int, relation(parent=room, onDelete=Cascade)
+  participantId: int, relation(parent=participant, onDelete=Cascade)
+  tileIndex: int
+  clientStrokeId: String
+  color: String
+  width: double
+  points: List<StrokePoint>
+  createdAt: DateTime, default=now
+indexes:
+  stroke_room_tile_id_idx:
+    fields: roomId, tileIndex, id
+  stroke_room_participant_client_id_idx:
+    fields: roomId, participantId, clientStrokeId
+    unique: true

@@ -1,0 +1,6 @@
+class: LobbyPlayer
+fields:
+  id: int
+  nickname: String
+  joinedAt: DateTime
+  tileIndex: int?

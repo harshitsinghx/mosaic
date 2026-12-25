@@ -1,0 +1,14 @@
+enum: RoomErrorCode
+values:
+  - invalidCode
+  - roomNotFound
+  - roomNotWaiting
+  - roomEnded
+  - invalidNickname
+  - nicknameTaken
+  - roomFull
+  - unauthorized
+  - invalidImageKey
+  - notEnoughPlayers
+  - invalidStroke
+  - spectatorCannotDraw

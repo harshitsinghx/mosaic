@@ -1,0 +1,4 @@
+class: StrokePoint
+fields:
+  x: double
+  y: double

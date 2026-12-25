@@ -1,0 +1,11 @@
+class: PlayerAssignment
+fields:
+  joinCode: String
+  state: RoomState
+  nickname: String
+  joinedAt: DateTime
+  imageKey: String?
+  rows: int?
+  cols: int?
+  tileIndex: int?
+  isSpectator: bool

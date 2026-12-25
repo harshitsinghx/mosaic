@@ -10,6 +10,8 @@
 // ignore_for_file: invalid_use_of_internal_member
 
 // ignore_for_file: no_leading_underscores_for_library_prefixes
+import 'package:mosaic_server/src/generated/room/stroke_input.dart'
+    as _iinrro0l;
 import 'package:serverpod/serverpod.dart' as _is;
 import 'package:serverpod_auth_core_server/serverpod_auth_core_server.dart'
     as _iacs;
@@ -18,6 +20,7 @@ import 'package:serverpod_auth_idp_server/serverpod_auth_idp_server.dart'
 import '../auth/email_idp_endpoint.dart' as _iuc1hd5t;
 import '../auth/jwt_refresh_endpoint.dart' as _inwq3ztq;
 import '../greetings/greeting_endpoint.dart' as _il624ik7;
+import '../room/room_endpoint.dart' as _i2wguerc;
 
 class Endpoints extends _is.EndpointDispatch {
   @override
@@ -48,6 +51,12 @@ class Endpoints extends _is.EndpointDispatch {
         ..initialize(
           server,
           'greeting',
+          null,
+        ),
+      'room': _i2wguerc.RoomEndpoint()
+        ..initialize(
+          server,
+          'room',
           null,
         ),
     };
@@ -367,6 +376,206 @@ class Endpoints extends _is.EndpointDispatch {
                     session,
                     params['name'],
                   ),
+        ),
+      },
+    );
+    connectors['room'] = _is.EndpointConnector(
+      name: 'room',
+      endpoint: endpoints['room']!,
+      methodConnectors: {
+        'createRoom': _is.MethodConnector(
+          name: 'createRoom',
+          params: {},
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async => (endpoints['room'] as _i2wguerc.RoomEndpoint)
+                  .createRoom(session),
+        ),
+        'startRoom': _is.MethodConnector(
+          name: 'startRoom',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'hostToken': _is.ParameterDescription(
+              name: 'hostToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'imageKey': _is.ParameterDescription(
+              name: 'imageKey',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).startRoom(
+                    session,
+                    params['code'],
+                    params['hostToken'],
+                    params['imageKey'],
+                  ),
+        ),
+        'resumeHost': _is.MethodConnector(
+          name: 'resumeHost',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'hostToken': _is.ParameterDescription(
+              name: 'hostToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).resumeHost(
+                    session,
+                    params['code'],
+                    params['hostToken'],
+                  ),
+        ),
+        'joinRoom': _is.MethodConnector(
+          name: 'joinRoom',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'nickname': _is.ParameterDescription(
+              name: 'nickname',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async => (endpoints['room'] as _i2wguerc.RoomEndpoint).joinRoom(
+                session,
+                params['code'],
+                params['nickname'],
+              ),
+        ),
+        'getMyTile': _is.MethodConnector(
+          name: 'getMyTile',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'playerToken': _is.ParameterDescription(
+              name: 'playerToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).getMyTile(
+                    session,
+                    params['code'],
+                    params['playerToken'],
+                  ),
+        ),
+        'addStroke': _is.MethodConnector(
+          name: 'addStroke',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'playerToken': _is.ParameterDescription(
+              name: 'playerToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'stroke': _is.ParameterDescription(
+              name: 'stroke',
+              type: _is.getType<_iinrro0l.StrokeInput>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).addStroke(
+                    session,
+                    params['code'],
+                    params['playerToken'],
+                    params['stroke'],
+                  ),
+        ),
+        'watchRoom': _is.MethodStreamConnector(
+          name: 'watchRoom',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          streamParams: {},
+          returnType: _is.MethodStreamReturnType.streamType,
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+                Map<String, Stream> streamParams,
+              ) => (endpoints['room'] as _i2wguerc.RoomEndpoint).watchRoom(
+                session,
+                params['code'],
+              ),
+        ),
+        'watchStrokes': _is.MethodStreamConnector(
+          name: 'watchStrokes',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'token': _is.ParameterDescription(
+              name: 'token',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          streamParams: {},
+          returnType: _is.MethodStreamReturnType.streamType,
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+                Map<String, Stream> streamParams,
+              ) => (endpoints['room'] as _i2wguerc.RoomEndpoint).watchStrokes(
+                session,
+                params['code'],
+                params['token'],
+              ),
         ),
       },
     );

@@ -29,11 +29,15 @@ dependencies:
   cupertino_icons: ^1.0.5
   flutter:
     sdk: flutter
+  flutter_riverpod: ^3.5.0
   google_fonts: ^8.1.0
   mosaic_client:
     path: ../mosaic_client
+  qr_flutter: ^4.1.0
   serverpod_auth_idp_flutter: 4.2.0
   serverpod_flutter: 4.2.0
+  shared_preferences: ^2.5.6
+  web: ^1.1.2
 
 dev_dependencies:
   # Used for agents to drive the app through the Dart MCP
@@ -69,6 +73,7 @@ flutter:
   # https://flutter.dev/assets-and-images/#from-packages
   assets:
     - assets/config.json
+    - assets/pictures/
 
   # To add custom fonts to your application, add a fonts section here,
   # in this "flutter" section. Each entry in this list should have a

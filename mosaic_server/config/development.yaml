@@ -30,12 +30,11 @@ webServer:
 # This is the database setup for your server.
 database:
   host: localhost
-  port: 8090
+  port: 5432
   name: mosaic
   user: postgres
   #requireSsl: true # defaults to false
   #isUnixSocket: true # defaults to false
-  dataPath: .serverpod/development/pgdata
   #maxConnectionCount: 10 # Defaults to 10, a negative or null value removes the limit
 
 # This is the setup for Redis.

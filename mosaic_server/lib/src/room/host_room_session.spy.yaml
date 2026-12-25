@@ -1,0 +1,7 @@
+class: HostRoomSession
+fields:
+  joinCode: String
+  state: RoomState
+  createdAt: DateTime
+  joinBaseUrl: String
+  snapshot: RoomSnapshot

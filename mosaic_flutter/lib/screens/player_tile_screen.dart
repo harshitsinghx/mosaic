@@ -1,0 +1,839 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mosaic_client/mosaic_client.dart';
+
+import '../config/drawing_palette.dart';
+import '../config/game_pictures.dart';
+import '../state/drawing_provider.dart';
+import '../state/room_providers.dart';
+import '../state/session_storage.dart';
+import '../theme/mosaic_theme.dart';
+import '../widgets/mosaic_surface.dart';
+import '../widgets/stroke_canvas.dart';
+import 'home_screen.dart';
+
+/// Displays either a player's interactive live drawing canvas (with faint tile
+/// guide toggle, 8 colours, 3 brush sizes, and eraser) or a friendly
+/// spectator message.
+class PlayerTileScreen extends ConsumerStatefulWidget {
+  final String joinCode;
+  final String playerToken;
+  final String nickname;
+  final PlayerAssignment? initialAssignment;
+
+  const PlayerTileScreen({
+    super.key,
+    required this.joinCode,
+    required this.playerToken,
+    required this.nickname,
+    this.initialAssignment,
+  });
+
+  @override
+  ConsumerState<PlayerTileScreen> createState() => _PlayerTileScreenState();
+}
+
+class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
+  static const Duration _segmentFlushInterval = Duration(milliseconds: 100);
+  static const double _minPointDistance = 0.002;
+  static const int _maxSegmentPoints = 200;
+
+  PlayerAssignment? _assignment;
+  String? _errorMessage;
+  bool _isLoading = false;
+
+  // Drawing tool state.
+  String _selectedColor = DrawingPalette.colors.first.hex;
+  bool _isEraser = false;
+  double _selectedWidth = DrawingPalette.brushSizes[1].width;
+  bool _showGuide = true;
+
+  // Active gesture + segment batching state.
+  bool _isDrawing = false;
+  String _strokePrefix = '';
+  int _strokeCounter = 0;
+  int _segmentIndex = 0;
+  List<StrokePoint> _activePoints = [];
+  Timer? _flushTimer;
+
+  // Locally drawn segments shown immediately while awaiting server ack.
+  final List<RenderStroke> _pendingStrokes = [];
+  Future<void> _sendChain = Future<void>.value();
+  String? _sendError;
+
+  DrawingStreamKey get _drawingKey =>
+      (joinCode: widget.joinCode, token: widget.playerToken);
+
+  String get _activeColorToken =>
+      _isEraser ? DrawingPalette.eraserToken : _selectedColor;
+
+  @override
+  void initState() {
+    super.initState();
+    _assignment = widget.initialAssignment;
+    if (_assignment == null) {
+      unawaited(_fetchMyTile());
+    }
+  }
+
+  @override
+  void dispose() {
+    _flushTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _fetchMyTile() async {
+    if (_isLoading) return;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final result = await ref
+          .read(serverClientProvider)
+          .room
+          .getMyTile(widget.joinCode, widget.playerToken);
+      if (!mounted) return;
+      setState(() {
+        _assignment = result;
+        _isLoading = false;
+      });
+    } on RoomException catch (error) {
+      if (!mounted) return;
+      if (error.code == RoomErrorCode.unauthorized ||
+          error.code == RoomErrorCode.roomNotFound ||
+          error.code == RoomErrorCode.roomEnded ||
+          error.code == RoomErrorCode.invalidCode) {
+        await SessionStorage.clear();
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
+          (_) => false,
+        );
+        return;
+      }
+      setState(() {
+        _errorMessage = error.message;
+        _isLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = friendlyRoomError(error);
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _startStroke(Offset localPosition, Size size) {
+    final normalized = DrawingPalette.normalizePoint(
+      localPosition: localPosition,
+      size: size,
+    );
+    _strokeCounter++;
+    _strokePrefix =
+        '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-$_strokeCounter';
+    _segmentIndex = 0;
+
+    setState(() {
+      _isDrawing = true;
+      _sendError = null;
+      _activePoints = [StrokePoint(x: normalized.x, y: normalized.y)];
+    });
+
+    _flushTimer?.cancel();
+    _flushTimer = Timer.periodic(_segmentFlushInterval, (_) {
+      _flushActiveSegment(isFinal: false);
+    });
+  }
+
+  void _extendStroke(Offset localPosition, Size size) {
+    if (!_isDrawing) return;
+    final normalized = DrawingPalette.normalizePoint(
+      localPosition: localPosition,
+      size: size,
+    );
+    final last = _activePoints.isNotEmpty ? _activePoints.last : null;
+    if (last != null) {
+      final dx = normalized.x - last.x;
+      final dy = normalized.y - last.y;
+      if ((dx * dx + dy * dy) < (_minPointDistance * _minPointDistance)) {
+        return;
+      }
+    }
+
+    setState(() {
+      _activePoints = [
+        ..._activePoints,
+        StrokePoint(x: normalized.x, y: normalized.y),
+      ];
+    });
+
+    if (_activePoints.length >= _maxSegmentPoints) {
+      _flushActiveSegment(isFinal: false);
+    }
+  }
+
+  void _endStroke() {
+    if (!_isDrawing) return;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _flushActiveSegment(isFinal: true);
+    setState(() {
+      _isDrawing = false;
+      _activePoints = [];
+    });
+  }
+
+  void _flushActiveSegment({required bool isFinal}) {
+    if (_activePoints.isEmpty) return;
+    // Avoid sending a 1-point continuation segment mid-stroke when idle.
+    if (!isFinal && _activePoints.length < 2) return;
+
+    final batchPoints = List<StrokePoint>.from(_activePoints);
+    final clientStrokeId = '${_strokePrefix}_${_segmentIndex++}';
+    final color = _activeColorToken;
+    final width = _selectedWidth;
+    final tileIndex = _assignment?.tileIndex;
+    if (tileIndex == null) return;
+
+    final pendingKey = '$tileIndex:$clientStrokeId';
+    final renderStroke = RenderStroke(
+      key: pendingKey,
+      color: color,
+      width: width,
+      points: batchPoints,
+    );
+
+    setState(() {
+      _pendingStrokes.add(renderStroke);
+      // Overlap last point so consecutive segments join smoothly with no gap.
+      _activePoints = isFinal ? [] : [batchPoints.last];
+    });
+
+    final input = StrokeInput(
+      clientStrokeId: clientStrokeId,
+      color: color,
+      width: width,
+      points: batchPoints,
+    );
+
+    _sendChain = _sendChain.then((_) => _sendSegment(input, pendingKey));
+  }
+
+  Future<void> _sendSegment(StrokeInput input, String pendingKey) async {
+    try {
+      final saved = await ref
+          .read(serverClientProvider)
+          .room
+          .addStroke(widget.joinCode, widget.playerToken, input);
+      if (!mounted) return;
+      ref.read(drawingProvider(_drawingKey).notifier).recordStroke(saved);
+      setState(() {
+        _pendingStrokes.removeWhere((s) => s.key == pendingKey);
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _sendError = friendlyRoomError(error);
+      });
+    }
+  }
+
+  Future<void> _leaveRoom() async {
+    await SessionStorage.clear();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
+      (_) => false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lobby = ref.watch(lobbyProvider(widget.joinCode));
+    final assignment = _assignment;
+    final canDraw =
+        assignment != null &&
+        !assignment.isSpectator &&
+        assignment.tileIndex != null;
+
+    final drawing = canDraw ? ref.watch(drawingProvider(_drawingKey)) : null;
+
+    final isReconnecting =
+        lobby.status == LobbyStatusKind.reconnecting ||
+        (drawing?.status == LobbyStatusKind.reconnecting);
+    final hasError =
+        lobby.status == LobbyStatusKind.error ||
+        (drawing?.status == LobbyStatusKind.error);
+
+    return Scaffold(
+      body: MosaicBackground(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                child: Row(
+                  children: [
+                    MosaicBackButton(onPressed: _leaveRoom),
+                    const SizedBox(width: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: MosaicColors.marigoldSoft,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: MosaicColors.ink, width: 1.8),
+                      ),
+                      child: Text(
+                        widget.joinCode,
+                        style: monoCodeStyle(fontSize: 15, letterSpacing: 2.5),
+                      ),
+                    ),
+                    const Spacer(),
+                    ConnectionPill(
+                      status: hasError
+                          ? LobbyStatusKind.error
+                          : isReconnecting
+                          ? LobbyStatusKind.reconnecting
+                          : lobby.status,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  physics: _isDrawing
+                      ? const NeverScrollableScrollPhysics()
+                      : const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: Column(
+                        children: [
+                          if (isReconnecting) ...[
+                            StatusBanner(
+                              icon: Icons.sync_rounded,
+                              backgroundColor: MosaicColors.marigoldSoft,
+                              textColor: MosaicColors.ink,
+                              message:
+                                  drawing?.errorMessage ??
+                                  lobby.errorMessage ??
+                                  'Reconnecting…',
+                              actionLabel: 'Retry',
+                              onAction: () {
+                                ref
+                                    .read(
+                                      lobbyProvider(widget.joinCode).notifier,
+                                    )
+                                    .retry();
+                                if (canDraw) {
+                                  ref
+                                      .read(
+                                        drawingProvider(_drawingKey).notifier,
+                                      )
+                                      .retry();
+                                }
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          if (_sendError != null) ...[
+                            StatusBanner(
+                              message: _sendError!,
+                              actionLabel: 'Dismiss',
+                              onAction: () => setState(() => _sendError = null),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          _buildBody(context, drawing),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, DrawingState? drawing) {
+    if (_isLoading && _assignment == null) {
+      return TileCard(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(
+              strokeWidth: 3.5,
+              color: MosaicColors.cobalt,
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'Loading your tile…',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_errorMessage != null && _assignment == null) {
+      return TileCard(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Could not load your tile',
+              style: Theme.of(context).textTheme.headlineMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _errorMessage!,
+              style: Theme.of(context).textTheme.bodyMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 20),
+            MosaicButton(
+              label: 'Retry',
+              icon: Icons.refresh_rounded,
+              backgroundColor: MosaicColors.cobalt,
+              expand: true,
+              onPressed: _fetchMyTile,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final assignment = _assignment;
+    if (assignment == null ||
+        assignment.isSpectator ||
+        assignment.tileIndex == null) {
+      return _SpectatorCard(nickname: widget.nickname);
+    }
+
+    final rows = assignment.rows ?? 2;
+    final cols = assignment.cols ?? 2;
+    final tileIndex = assignment.tileIndex!;
+    final coords = GamePictures.tileCoords(tileIndex: tileIndex, cols: cols);
+    final picture = GamePictures.byKey(assignment.imageKey);
+
+    final confirmed = drawing?.strokesForTile(tileIndex) ?? const [];
+    final confirmedKeys = confirmed.map((s) => s.key).toSet();
+    final combinedStrokes = <RenderStroke>[
+      ...confirmed,
+      for (final pending in _pendingStrokes)
+        if (!confirmedKeys.contains(pending.key)) pending,
+    ];
+
+    final activeStroke = _isDrawing && _activePoints.isNotEmpty
+        ? RenderStroke(
+            key: 'active',
+            color: _activeColorToken,
+            width: _selectedWidth,
+            points: _activePoints,
+          )
+        : null;
+
+    return TileCard(
+      shadowOffset: const Offset(6, 6),
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              MosaicAvatar(seed: assignment.nickname, size: 34),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      assignment.nickname,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      'Tile ${tileIndex + 1} of ${rows * cols} ($rows×$cols)',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: MosaicColors.inkMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: MosaicColors.coral,
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(color: MosaicColors.ink, width: 1.6),
+                ),
+                child: Text(
+                  'ROW ${coords.row + 1} • COL ${coords.col + 1}',
+                  style: const TextStyle(
+                    color: MosaicColors.surface,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: MosaicColors.ink, width: 3),
+              boxShadow: const [
+                BoxShadow(
+                  color: MosaicColors.ink,
+                  offset: Offset(3, 3),
+                  blurRadius: 0,
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(11),
+              child: AspectRatio(
+                aspectRatio: rows / cols,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final canvasSize = Size(
+                      constraints.maxWidth,
+                      constraints.maxHeight,
+                    );
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onPanDown: (details) =>
+                          _startStroke(details.localPosition, canvasSize),
+                      onPanUpdate: (details) =>
+                          _extendStroke(details.localPosition, canvasSize),
+                      onPanEnd: (_) => _endStroke(),
+                      onPanCancel: _endStroke,
+                      child: StrokeCanvas(
+                        strokes: combinedStrokes,
+                        activeStroke: activeStroke,
+                        guideAssetPath: picture?.assetPath,
+                        rows: rows,
+                        cols: cols,
+                        row: coords.row,
+                        col: coords.col,
+                        showGuide: _showGuide,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          // Guide toggle + brush sizes + eraser.
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _ToolbarPill(
+                icon: _showGuide
+                    ? Icons.visibility_rounded
+                    : Icons.visibility_off_rounded,
+                label: _showGuide ? 'Hide Guide' : 'Show Guide',
+                selected: _showGuide,
+                selectedColor: MosaicColors.marigoldSoft,
+                onTap: () => setState(() => _showGuide = !_showGuide),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final brush in DrawingPalette.brushSizes) ...[
+                    _BrushSizeButton(
+                      widthFraction: brush.width,
+                      label: brush.label,
+                      selected: (_selectedWidth - brush.width).abs() < 0.001,
+                      onTap: () => setState(() => _selectedWidth = brush.width),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  _ToolbarPill(
+                    icon: Icons.auto_fix_high_rounded,
+                    label: 'Eraser',
+                    selected: _isEraser,
+                    selectedColor: MosaicColors.mintSoft,
+                    onTap: () => setState(() => _isEraser = !_isEraser),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // 8-colour swatch row.
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final swatch in DrawingPalette.colors)
+                _ColorSwatchButton(
+                  color: swatch.color,
+                  tooltip: swatch.label,
+                  selected: !_isEraser && _selectedColor == swatch.hex,
+                  onTap: () => setState(() {
+                    _selectedColor = swatch.hex;
+                    _isEraser = false;
+                  }),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolbarPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final Color selectedColor;
+  final VoidCallback onTap;
+
+  const _ToolbarPill({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.selectedColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? selectedColor : MosaicColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: MosaicColors.ink,
+              width: selected ? 2.2 : 1.6,
+            ),
+            boxShadow: selected
+                ? const [
+                    BoxShadow(
+                      color: MosaicColors.ink,
+                      offset: Offset(2, 2),
+                      blurRadius: 0,
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: MosaicColors.ink),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: MosaicColors.ink,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BrushSizeButton extends StatelessWidget {
+  final double widthFraction;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _BrushSizeButton({
+    required this.widthFraction,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dotSize = switch (widthFraction) {
+      < 0.02 => 6.0,
+      < 0.04 => 11.0,
+      _ => 17.0,
+    };
+
+    return Tooltip(
+      message: '$label brush',
+      child: GestureDetector(
+        onTap: onTap,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: selected
+                  ? MosaicColors.marigoldSoft
+                  : MosaicColors.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: MosaicColors.ink,
+                width: selected ? 2.2 : 1.6,
+              ),
+            ),
+            child: Center(
+              child: Container(
+                width: dotSize,
+                height: dotSize,
+                decoration: const BoxDecoration(
+                  color: MosaicColors.ink,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ColorSwatchButton extends StatelessWidget {
+  final Color color;
+  final String tooltip;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ColorSwatchButton({
+    required this.color,
+    required this.tooltip,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            width: selected ? 34 : 30,
+            height: selected ? 34 : 30,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: MosaicColors.ink,
+                width: selected ? 3 : 1.8,
+              ),
+              boxShadow: selected
+                  ? const [
+                      BoxShadow(
+                        color: MosaicColors.ink,
+                        offset: Offset(2, 2),
+                        blurRadius: 0,
+                      ),
+                    ]
+                  : null,
+            ),
+            child: selected
+                ? const Icon(
+                    Icons.check_rounded,
+                    size: 16,
+                    color: Colors.white,
+                  )
+                : null,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SpectatorCard extends StatelessWidget {
+  final String nickname;
+
+  const _SpectatorCard({required this.nickname});
+
+  @override
+  Widget build(BuildContext context) {
+    return TileCard(
+      shadowOffset: const Offset(6, 6),
+      color: MosaicColors.surfaceTint,
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MosaicAvatar(seed: nickname, size: 68),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: MosaicColors.marigoldSoft,
+              borderRadius: BorderRadius.circular(99),
+              border: Border.all(color: MosaicColors.ink, width: 1.6),
+            ),
+            child: const Text(
+              'SPECTATOR',
+              style: TextStyle(
+                color: MosaicColors.ink,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.1,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'Watch the big screen!',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineLarge,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'All picture tiles are filled right now, so cheer everyone on and watch the mosaic come together on the host screen.',
+            textAlign: TextAlign.center,
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(height: 1.5),
+          ),
+        ],
+      ),
+    );
+  }
+}

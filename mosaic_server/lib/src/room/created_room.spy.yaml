@@ -1,0 +1,7 @@
+class: CreatedRoom
+fields:
+  joinCode: String
+  state: RoomState
+  createdAt: DateTime
+  hostToken: String
+  joinBaseUrl: String

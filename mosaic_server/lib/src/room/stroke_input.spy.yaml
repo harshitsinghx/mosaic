@@ -1,0 +1,6 @@
+class: StrokeInput
+fields:
+  clientStrokeId: String
+  color: String
+  width: double
+  points: List<StrokePoint>

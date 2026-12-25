@@ -1,0 +1,9 @@
+class: PublicStroke
+fields:
+  id: int
+  tileIndex: int
+  clientStrokeId: String
+  color: String
+  width: double
+  points: List<StrokePoint>
+  createdAt: DateTime

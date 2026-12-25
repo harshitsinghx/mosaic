@@ -1,0 +1,93 @@
+import '../generated/protocol.dart';
+
+/// Shared palette, brush-size, and payload validation rules for live drawing.
+abstract final class StrokeRules {
+  static const String eraserColor = 'eraser';
+
+  /// Allowed hex colours matching the Flutter drawing toolbar (8 colours).
+  static const List<String> allowedColors = [
+    '#1A1714',
+    '#E85A46',
+    '#F59E0B',
+    '#10B981',
+    '#2563EB',
+    '#9333EA',
+    '#EC4899',
+    '#92400E',
+  ];
+
+  static const Set<String> _allowedColorSet = {
+    '#1A1714',
+    '#E85A46',
+    '#F59E0B',
+    '#10B981',
+    '#2563EB',
+    '#9333EA',
+    '#EC4899',
+    '#92400E',
+    eraserColor,
+  };
+
+  /// Allowed normalized brush widths (fraction of tile width: fine, medium, bold).
+  static const List<double> allowedWidths = [0.012, 0.026, 0.052];
+  static const double _widthTolerance = 0.0005;
+
+  static const int maxPointsPerStroke = 250;
+  static const int maxClientStrokeIdLength = 64;
+
+  static final RegExp _clientIdPattern = RegExp(r'^[A-Za-z0-9._:-]+$');
+
+  /// Normalizes a stroke color token (`eraser` stays lowercase, hex uppercase).
+  static String normalizeColor(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.toLowerCase() == eraserColor) return eraserColor;
+    return trimmed.toUpperCase();
+  }
+
+  /// Validates [input] and returns a clean error message, or `null` if valid.
+  static String? validate(StrokeInput input) {
+    final strokeId = input.clientStrokeId.trim();
+    if (strokeId.isEmpty || strokeId.length > maxClientStrokeIdLength) {
+      return 'Invalid stroke identifier.';
+    }
+    if (!_clientIdPattern.hasMatch(strokeId)) {
+      return 'Stroke identifier contains unsupported characters.';
+    }
+
+    final color = normalizeColor(input.color);
+    if (!_allowedColorSet.contains(color)) {
+      return 'Selected brush colour is not allowed.';
+    }
+
+    if (!input.width.isFinite) {
+      return 'Brush size must be a finite number.';
+    }
+    final isValidWidth = allowedWidths.any(
+      (allowed) => (input.width - allowed).abs() <= _widthTolerance,
+    );
+    if (!isValidWidth) {
+      return 'Selected brush size is not allowed.';
+    }
+
+    if (input.points.isEmpty) {
+      return 'Stroke must contain at least one point.';
+    }
+    if (input.points.length > maxPointsPerStroke) {
+      return 'Stroke exceeds the maximum of $maxPointsPerStroke points.';
+    }
+
+    for (final point in input.points) {
+      if (!point.x.isFinite || !point.y.isFinite) {
+        return 'Stroke coordinates must be finite numbers.';
+      }
+      if (point.x < 0.0 || point.x > 1.0 || point.y < 0.0 || point.y > 1.0) {
+        return 'Stroke coordinates must stay within 0..1.';
+      }
+    }
+
+    return null;
+  }
+
+  /// Message Central channel for live drawing events in a room.
+  static String drawChannel(String normalizedCode) => 'draw:$normalizedCode';
+}

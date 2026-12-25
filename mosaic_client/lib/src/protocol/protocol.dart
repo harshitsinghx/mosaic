@@ -17,7 +17,31 @@ import 'package:serverpod_auth_idp_client/serverpod_auth_idp_client.dart'
     as _iaic;
 import 'package:serverpod_client/serverpod_client.dart' as _isc;
 import 'greetings/greeting.dart' as _izw8z7ou;
+import 'room/created_room.dart' as _i7v7tb8j;
+import 'room/host_room_session.dart' as _i02rzcct;
+import 'room/joined_room.dart' as _iobzbk4t;
+import 'room/lobby_player.dart' as _idab5zy1;
+import 'room/player_assignment.dart' as _it3ejcfm;
+import 'room/public_stroke.dart' as _i77wswjm;
+import 'room/room_error_code.dart' as _ie698fbs;
+import 'room/room_exception.dart' as _i3cltbf6;
+import 'room/room_snapshot.dart' as _i67nw3n8;
+import 'room/room_state.dart' as _ic3gisje;
+import 'room/stroke_input.dart' as _im9w90d3;
+import 'room/stroke_point.dart' as _ia1epquo;
 export 'greetings/greeting.dart';
+export 'room/created_room.dart';
+export 'room/host_room_session.dart';
+export 'room/joined_room.dart';
+export 'room/lobby_player.dart';
+export 'room/player_assignment.dart';
+export 'room/public_stroke.dart';
+export 'room/room_error_code.dart';
+export 'room/room_exception.dart';
+export 'room/room_snapshot.dart';
+export 'room/room_state.dart';
+export 'room/stroke_input.dart';
+export 'room/stroke_point.dart';
 export 'client.dart';
 
 class Protocol extends _isc.SerializationManager
@@ -34,13 +58,53 @@ class Protocol extends _isc.SerializationManager
         this,
         types: const [
           _isc.getType<_izw8z7ou.Greeting>,
+          _isc.getType<_i7v7tb8j.CreatedRoom>,
+          _isc.getType<_i02rzcct.HostRoomSession>,
+          _isc.getType<_iobzbk4t.JoinedRoom>,
+          _isc.getType<_idab5zy1.LobbyPlayer>,
+          _isc.getType<_it3ejcfm.PlayerAssignment>,
+          _isc.getType<_i77wswjm.PublicStroke>,
+          _isc.getType<_ie698fbs.RoomErrorCode>,
+          _isc.getType<_i3cltbf6.RoomException>,
+          _isc.getType<_i67nw3n8.RoomSnapshot>,
+          _isc.getType<_ic3gisje.RoomState>,
+          _isc.getType<_im9w90d3.StrokeInput>,
+          _isc.getType<_ia1epquo.StrokePoint>,
           _isc.getType<_izw8z7ou.Greeting?>,
+          _isc.getType<_i7v7tb8j.CreatedRoom?>,
+          _isc.getType<_i02rzcct.HostRoomSession?>,
+          _isc.getType<_iobzbk4t.JoinedRoom?>,
+          _isc.getType<_idab5zy1.LobbyPlayer?>,
+          _isc.getType<_it3ejcfm.PlayerAssignment?>,
+          _isc.getType<_i77wswjm.PublicStroke?>,
+          _isc.getType<_ie698fbs.RoomErrorCode?>,
+          _isc.getType<_i3cltbf6.RoomException?>,
+          _isc.getType<_i67nw3n8.RoomSnapshot?>,
+          _isc.getType<_ic3gisje.RoomState?>,
+          _isc.getType<_im9w90d3.StrokeInput?>,
+          _isc.getType<_ia1epquo.StrokePoint?>,
+          _isc.getType<List<_ia1epquo.StrokePoint>>,
+          _isc.getType<List<_idab5zy1.LobbyPlayer>>,
         ],
         modules: const [
           _iaic.Protocol.new,
           _iacc.Protocol.new,
         ],
-        classNames: const ['Greeting'],
+        classNames: const [
+          'Greeting',
+          'CreatedRoom',
+          'HostRoomSession',
+          'JoinedRoom',
+          'LobbyPlayer',
+          'PlayerAssignment',
+          'PublicStroke',
+          'RoomErrorCode',
+          'RoomException',
+          'RoomSnapshot',
+          'RoomState',
+          'StrokeInput',
+          'StrokePoint',
+        ],
       );
 
   static String? getClassNameFromObjectJson(dynamic data) =>
@@ -70,8 +134,96 @@ class Protocol extends _isc.SerializationManager
     if (t == _izw8z7ou.Greeting) {
       return _izw8z7ou.Greeting.fromJson(data) as T;
     }
+    if (t == _i7v7tb8j.CreatedRoom) {
+      return _i7v7tb8j.CreatedRoom.fromJson(data) as T;
+    }
+    if (t == _i02rzcct.HostRoomSession) {
+      return _i02rzcct.HostRoomSession.fromJson(data) as T;
+    }
+    if (t == _iobzbk4t.JoinedRoom) {
+      return _iobzbk4t.JoinedRoom.fromJson(data) as T;
+    }
+    if (t == _idab5zy1.LobbyPlayer) {
+      return _idab5zy1.LobbyPlayer.fromJson(data) as T;
+    }
+    if (t == _it3ejcfm.PlayerAssignment) {
+      return _it3ejcfm.PlayerAssignment.fromJson(data) as T;
+    }
+    if (t == _i77wswjm.PublicStroke) {
+      return _i77wswjm.PublicStroke.fromJson(data) as T;
+    }
+    if (t == _ie698fbs.RoomErrorCode) {
+      return _ie698fbs.RoomErrorCode.fromJson(data) as T;
+    }
+    if (t == _i3cltbf6.RoomException) {
+      return _i3cltbf6.RoomException.fromJson(data) as T;
+    }
+    if (t == _i67nw3n8.RoomSnapshot) {
+      return _i67nw3n8.RoomSnapshot.fromJson(data) as T;
+    }
+    if (t == _ic3gisje.RoomState) {
+      return _ic3gisje.RoomState.fromJson(data) as T;
+    }
+    if (t == _im9w90d3.StrokeInput) {
+      return _im9w90d3.StrokeInput.fromJson(data) as T;
+    }
+    if (t == _ia1epquo.StrokePoint) {
+      return _ia1epquo.StrokePoint.fromJson(data) as T;
+    }
     if (t == _isc.getType<_izw8z7ou.Greeting?>()) {
       return (data != null ? _izw8z7ou.Greeting.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_i7v7tb8j.CreatedRoom?>()) {
+      return (data != null ? _i7v7tb8j.CreatedRoom.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_i02rzcct.HostRoomSession?>()) {
+      return (data != null ? _i02rzcct.HostRoomSession.fromJson(data) : null)
+          as T;
+    }
+    if (t == _isc.getType<_iobzbk4t.JoinedRoom?>()) {
+      return (data != null ? _iobzbk4t.JoinedRoom.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_idab5zy1.LobbyPlayer?>()) {
+      return (data != null ? _idab5zy1.LobbyPlayer.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_it3ejcfm.PlayerAssignment?>()) {
+      return (data != null ? _it3ejcfm.PlayerAssignment.fromJson(data) : null)
+          as T;
+    }
+    if (t == _isc.getType<_i77wswjm.PublicStroke?>()) {
+      return (data != null ? _i77wswjm.PublicStroke.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_ie698fbs.RoomErrorCode?>()) {
+      return (data != null ? _ie698fbs.RoomErrorCode.fromJson(data) : null)
+          as T;
+    }
+    if (t == _isc.getType<_i3cltbf6.RoomException?>()) {
+      return (data != null ? _i3cltbf6.RoomException.fromJson(data) : null)
+          as T;
+    }
+    if (t == _isc.getType<_i67nw3n8.RoomSnapshot?>()) {
+      return (data != null ? _i67nw3n8.RoomSnapshot.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_ic3gisje.RoomState?>()) {
+      return (data != null ? _ic3gisje.RoomState.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_im9w90d3.StrokeInput?>()) {
+      return (data != null ? _im9w90d3.StrokeInput.fromJson(data) : null) as T;
+    }
+    if (t == _isc.getType<_ia1epquo.StrokePoint?>()) {
+      return (data != null ? _ia1epquo.StrokePoint.fromJson(data) : null) as T;
+    }
+    if (t == List<_ia1epquo.StrokePoint>) {
+      return (data as List)
+              .map((e) => deserialize<_ia1epquo.StrokePoint>(e))
+              .toList()
+          as T;
+    }
+    if (t == List<_idab5zy1.LobbyPlayer>) {
+      return (data as List)
+              .map((e) => deserialize<_idab5zy1.LobbyPlayer>(e))
+              .toList()
+          as T;
     }
     final modules = deserializationMetadata.modulesForDeserialization(
       t,
@@ -89,6 +241,18 @@ class Protocol extends _isc.SerializationManager
   static String? getClassNameForType(Type type) {
     return switch (type) {
       _izw8z7ou.Greeting => 'Greeting',
+      _i7v7tb8j.CreatedRoom => 'CreatedRoom',
+      _i02rzcct.HostRoomSession => 'HostRoomSession',
+      _iobzbk4t.JoinedRoom => 'JoinedRoom',
+      _idab5zy1.LobbyPlayer => 'LobbyPlayer',
+      _it3ejcfm.PlayerAssignment => 'PlayerAssignment',
+      _i77wswjm.PublicStroke => 'PublicStroke',
+      _ie698fbs.RoomErrorCode => 'RoomErrorCode',
+      _i3cltbf6.RoomException => 'RoomException',
+      _i67nw3n8.RoomSnapshot => 'RoomSnapshot',
+      _ic3gisje.RoomState => 'RoomState',
+      _im9w90d3.StrokeInput => 'StrokeInput',
+      _ia1epquo.StrokePoint => 'StrokePoint',
       _ => null,
     };
   }
@@ -105,6 +269,30 @@ class Protocol extends _isc.SerializationManager
     switch (data) {
       case _izw8z7ou.Greeting():
         return 'Greeting';
+      case _i7v7tb8j.CreatedRoom():
+        return 'CreatedRoom';
+      case _i02rzcct.HostRoomSession():
+        return 'HostRoomSession';
+      case _iobzbk4t.JoinedRoom():
+        return 'JoinedRoom';
+      case _idab5zy1.LobbyPlayer():
+        return 'LobbyPlayer';
+      case _it3ejcfm.PlayerAssignment():
+        return 'PlayerAssignment';
+      case _i77wswjm.PublicStroke():
+        return 'PublicStroke';
+      case _ie698fbs.RoomErrorCode():
+        return 'RoomErrorCode';
+      case _i3cltbf6.RoomException():
+        return 'RoomException';
+      case _i67nw3n8.RoomSnapshot():
+        return 'RoomSnapshot';
+      case _ic3gisje.RoomState():
+        return 'RoomState';
+      case _im9w90d3.StrokeInput():
+        return 'StrokeInput';
+      case _ia1epquo.StrokePoint():
+        return 'StrokePoint';
     }
     className = _iaic.Protocol().getClassNameForObject(data);
     if (className != null) {
@@ -129,6 +317,42 @@ class Protocol extends _isc.SerializationManager
     }
     if (dataClassName == 'Greeting') {
       return deserialize<_izw8z7ou.Greeting>(data['data']);
+    }
+    if (dataClassName == 'CreatedRoom') {
+      return deserialize<_i7v7tb8j.CreatedRoom>(data['data']);
+    }
+    if (dataClassName == 'HostRoomSession') {
+      return deserialize<_i02rzcct.HostRoomSession>(data['data']);
+    }
+    if (dataClassName == 'JoinedRoom') {
+      return deserialize<_iobzbk4t.JoinedRoom>(data['data']);
+    }
+    if (dataClassName == 'LobbyPlayer') {
+      return deserialize<_idab5zy1.LobbyPlayer>(data['data']);
+    }
+    if (dataClassName == 'PlayerAssignment') {
+      return deserialize<_it3ejcfm.PlayerAssignment>(data['data']);
+    }
+    if (dataClassName == 'PublicStroke') {
+      return deserialize<_i77wswjm.PublicStroke>(data['data']);
+    }
+    if (dataClassName == 'RoomErrorCode') {
+      return deserialize<_ie698fbs.RoomErrorCode>(data['data']);
+    }
+    if (dataClassName == 'RoomException') {
+      return deserialize<_i3cltbf6.RoomException>(data['data']);
+    }
+    if (dataClassName == 'RoomSnapshot') {
+      return deserialize<_i67nw3n8.RoomSnapshot>(data['data']);
+    }
+    if (dataClassName == 'RoomState') {
+      return deserialize<_ic3gisje.RoomState>(data['data']);
+    }
+    if (dataClassName == 'StrokeInput') {
+      return deserialize<_im9w90d3.StrokeInput>(data['data']);
+    }
+    if (dataClassName == 'StrokePoint') {
+      return deserialize<_ia1epquo.StrokePoint>(data['data']);
     }
     if (dataClassName.startsWith('serverpod_auth_idp.')) {
       return _iaic.Protocol().deserializeByClassName({

@@ -1,0 +1,15 @@
+class: Room
+table: room
+serverOnly: true
+fields:
+  joinCode: String, unique
+  state: RoomState, default=waiting
+  createdAt: DateTime, default=now
+  hostToken: String
+  imageKey: String?
+  rows: int?
+  cols: int?
+  startedAt: DateTime?
+indexes:
+  room_created_at_idx:
+    fields: createdAt
