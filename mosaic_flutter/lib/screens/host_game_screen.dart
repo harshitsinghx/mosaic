@@ -227,75 +227,96 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              // Compact single-row header: fits cleanly on one screen.
+              // Compact header: single row on laptop, wraps cleanly on phone.
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-                child: Row(
-                  children: [
-                    MosaicBackButton(onPressed: _leaveRoom),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          MosaicBackButton(onPressed: _leaveRoom),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MosaicColors.marigoldSoft,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: MosaicColors.ink,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: Text(
+                              widget.joinCode,
+                              style: monoCodeStyle(
+                                fontSize: 13,
+                                letterSpacing: 2,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: 'Copy late-join link',
+                            onPressed: _copyJoinLink,
+                            icon: const Icon(Icons.link_rounded, size: 18),
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
+                            ),
+                            style: IconButton.styleFrom(
+                              backgroundColor: MosaicColors.surface,
+                              foregroundColor: MosaicColors.ink,
+                              side: const BorderSide(
+                                color: MosaicColors.ink,
+                                width: 1.6,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      decoration: BoxDecoration(
-                        color: MosaicColors.marigoldSoft,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: MosaicColors.ink, width: 1.8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (endsAt != null)
+                            CountdownPill(
+                              endsAt: endsAt,
+                              serverOffset: lobby.serverOffset,
+                              onExpired: _finishRoom,
+                            ),
+                          MosaicButton(
+                            label: _isFinishing ? 'Ending…' : 'End now',
+                            icon: Icons.stop_circle_outlined,
+                            backgroundColor: MosaicColors.coral,
+                            isLoading: _isFinishing,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            onPressed: _finishRoom,
+                          ),
+                          ConnectionPill(
+                            status: hasError
+                                ? LobbyStatusKind.error
+                                : isReconnecting
+                                ? LobbyStatusKind.reconnecting
+                                : lobby.status,
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        widget.joinCode,
-                        style: monoCodeStyle(fontSize: 13, letterSpacing: 2),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: 'Copy late-join link',
-                      onPressed: _copyJoinLink,
-                      icon: const Icon(Icons.link_rounded, size: 18),
-                      constraints: const BoxConstraints.tightFor(
-                        width: 36,
-                        height: 36,
-                      ),
-                      style: IconButton.styleFrom(
-                        backgroundColor: MosaicColors.surface,
-                        foregroundColor: MosaicColors.ink,
-                        side: const BorderSide(
-                          color: MosaicColors.ink,
-                          width: 1.6,
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    if (endsAt != null) ...[
-                      CountdownPill(
-                        endsAt: endsAt,
-                        serverOffset: lobby.serverOffset,
-                        onExpired: _finishRoom,
-                      ),
-                      const SizedBox(width: 8),
                     ],
-                    MosaicButton(
-                      label: _isFinishing ? 'Ending…' : 'End now',
-                      icon: Icons.stop_circle_outlined,
-                      backgroundColor: MosaicColors.coral,
-                      isLoading: _isFinishing,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      onPressed: _finishRoom,
-                    ),
-                    const SizedBox(width: 8),
-                    ConnectionPill(
-                      status: hasError
-                          ? LobbyStatusKind.error
-                          : isReconnecting
-                          ? LobbyStatusKind.reconnecting
-                          : lobby.status,
-                    ),
-                  ],
+                  ),
                 ),
               ),
               if (isReconnecting || hasError)

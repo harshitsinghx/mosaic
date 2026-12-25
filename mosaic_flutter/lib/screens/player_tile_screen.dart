@@ -384,45 +384,67 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-                child: Row(
-                  children: [
-                    MosaicBackButton(onPressed: _leaveRoom),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          MosaicBackButton(onPressed: _leaveRoom),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MosaicColors.marigoldSoft,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: MosaicColors.ink,
+                                width: 1.8,
+                              ),
+                            ),
+                            child: Text(
+                              widget.joinCode,
+                              style: monoCodeStyle(
+                                fontSize: 13,
+                                letterSpacing: 2,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      decoration: BoxDecoration(
-                        color: MosaicColors.marigoldSoft,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: MosaicColors.ink, width: 1.8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (endsAt != null) ...[
+                            CountdownPill(
+                              endsAt: endsAt,
+                              serverOffset: lobby.serverOffset,
+                              onExpired: () {
+                                _endStroke();
+                                setState(() => _timeLocked = true);
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          ConnectionPill(
+                            status: hasError
+                                ? LobbyStatusKind.error
+                                : isReconnecting
+                                ? LobbyStatusKind.reconnecting
+                                : lobby.status,
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        widget.joinCode,
-                        style: monoCodeStyle(fontSize: 13, letterSpacing: 2),
-                      ),
-                    ),
-                    const Spacer(),
-                    if (endsAt != null) ...[
-                      CountdownPill(
-                        endsAt: endsAt,
-                        serverOffset: lobby.serverOffset,
-                        onExpired: () {
-                          _endStroke();
-                          setState(() => _timeLocked = true);
-                        },
-                      ),
-                      const SizedBox(width: 8),
                     ],
-                    ConnectionPill(
-                      status: hasError
-                          ? LobbyStatusKind.error
-                          : isReconnecting
-                          ? LobbyStatusKind.reconnecting
-                          : lobby.status,
-                    ),
-                  ],
+                  ),
                 ),
               ),
               Expanded(

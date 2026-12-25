@@ -25,13 +25,22 @@ class CountdownPill extends StatefulWidget {
 
 class _CountdownPillState extends State<CountdownPill> {
   Timer? _timer;
-  late Duration _remaining;
+  Duration _remaining = Duration.zero;
   bool _expiredFired = false;
 
   @override
   void initState() {
     super.initState();
-    _recompute();
+    _remaining = RoundTimer.remaining(
+      endsAt: widget.endsAt,
+      serverOffset: widget.serverOffset,
+    );
+    if (_remaining == Duration.zero) {
+      _expiredFired = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onExpired?.call();
+      });
+    }
     _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted) return;
       _recompute();
@@ -52,7 +61,7 @@ class _CountdownPillState extends State<CountdownPill> {
       endsAt: widget.endsAt,
       serverOffset: widget.serverOffset,
     );
-    if (next != _remaining || !_timerActive) {
+    if (next != _remaining) {
       setState(() => _remaining = next);
     }
     if (next == Duration.zero && !_expiredFired) {
@@ -60,8 +69,6 @@ class _CountdownPillState extends State<CountdownPill> {
       widget.onExpired?.call();
     }
   }
-
-  bool get _timerActive => _timer?.isActive ?? false;
 
   @override
   void dispose() {
