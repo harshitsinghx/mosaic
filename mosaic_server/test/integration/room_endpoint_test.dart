@@ -794,6 +794,47 @@ void main() {
           expect(first!.tileIndex, 0);
           expect(second!.id, first.id);
           expect(await Stroke.db.count(session), 1);
+
+          // Eyedropper arbitrary opaque #RRGGBB colour is normalized & accepted.
+          final picked = await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(id: 'picked-1', color: '#3a7f9b'),
+          );
+          expect(picked?.color, '#3A7F9B');
+
+          // Alpha hex and shorthand hex remain strictly rejected.
+          await expectLater(
+            endpoints.room.addStroke(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              makeStroke(id: 'bad-alpha', color: '#3A7F9B80'),
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.invalidStroke,
+              ),
+            ),
+          );
+          await expectLater(
+            endpoints.room.addStroke(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              makeStroke(id: 'bad-short', color: '#379'),
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.invalidStroke,
+              ),
+            ),
+          );
         },
       );
 

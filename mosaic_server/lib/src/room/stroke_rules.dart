@@ -4,7 +4,7 @@ import '../generated/protocol.dart';
 abstract final class StrokeRules {
   static const String eraserColor = 'eraser';
 
-  /// Allowed hex colours matching the Flutter drawing toolbar (8 colours).
+  /// Default 8-colour presets matching the Flutter drawing toolbar.
   static const List<String> allowedColors = [
     '#1A1714',
     '#E85A46',
@@ -16,17 +16,8 @@ abstract final class StrokeRules {
     '#92400E',
   ];
 
-  static const Set<String> _allowedColorSet = {
-    '#1A1714',
-    '#E85A46',
-    '#F59E0B',
-    '#10B981',
-    '#2563EB',
-    '#9333EA',
-    '#EC4899',
-    '#92400E',
-    eraserColor,
-  };
+  /// Strict opaque 6-digit hex colour format (`#RRGGBB`, uppercase).
+  static final RegExp opaqueHexColorPattern = RegExp(r'^#[0-9A-F]{6}$');
 
   /// Allowed normalized brush widths (fraction of tile width: fine, medium, bold).
   static const List<double> allowedWidths = [0.012, 0.026, 0.052];
@@ -43,6 +34,14 @@ abstract final class StrokeRules {
     final trimmed = raw.trim();
     if (trimmed.toLowerCase() == eraserColor) return eraserColor;
     return trimmed.toUpperCase();
+  }
+
+  /// Returns true when [raw] is either `eraser` or a strict opaque `#RRGGBB`
+  /// colour (rejecting `#RGB`, `#RRGGBBAA`, missing `#`, named colours, etc.).
+  static bool isValidColorToken(String raw) {
+    final normalized = normalizeColor(raw);
+    return normalized == eraserColor ||
+        opaqueHexColorPattern.hasMatch(normalized);
   }
 
   /// Validates a `gestureId` (non-empty, ≤64 chars, safe ASCII characters).
@@ -67,9 +66,8 @@ abstract final class StrokeRules {
       return 'Stroke identifier contains unsupported characters.';
     }
 
-    final color = normalizeColor(input.color);
-    if (!_allowedColorSet.contains(color)) {
-      return 'Selected brush colour is not allowed.';
+    if (!isValidColorToken(input.color)) {
+      return 'Brush colour must be #RRGGBB or eraser.';
     }
 
     if (!input.width.isFinite) {

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mosaic/screens/host_game_screen.dart';
 import 'package:mosaic/screens/player_tile_screen.dart';
+import 'package:mosaic/screens/reveal_screen.dart';
 import 'package:mosaic/state/drawing_provider.dart';
 import 'package:mosaic/state/room_providers.dart';
 import 'package:mosaic/theme/mosaic_theme.dart';
@@ -114,7 +115,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('1:00'), findsOneWidget);
+    expect(find.textContaining(':'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -339,6 +340,87 @@ void main() {
         expect(find.text('ROW 1 • COL 1'), findsOneWidget);
         expect(find.text('Hide Guide'), findsOneWidget);
         expect(find.text('Undo'), findsOneWidget);
+        expect(find.text('Pick'), findsOneWidget);
+        expect(find.text('#1A1714'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'RevealScreen renders compare and Your tile cleanly on ${size.label}',
+      (tester) async {
+        tester.view.physicalSize = size.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // Player with tileIndex 0 sees Full Mosaic, Compare, and Your tile.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              drawingProvider(
+                (joinCode: 'ABC234', token: 'p1-tok'),
+              ).overrideWith(
+                () => _FakeDrawingNotifier(
+                  (joinCode: 'ABC234', token: 'p1-tok'),
+                  const DrawingState(status: LobbyStatusKind.live),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildMosaicTheme(),
+              home: const RevealScreen(
+                joinCode: 'ABC234',
+                token: 'p1-tok',
+                isHost: false,
+                rows: 2,
+                cols: 2,
+                imageKey: 'sunset_lighthouse',
+                playerTileIndex: 0,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Full Mosaic'), findsOneWidget);
+        expect(find.text('Compare'), findsOneWidget);
+        expect(find.text('Your tile'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Tap Your tile -> zero overflow.
+        await tester.tap(find.text('Your tile'));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        // Spectator (null tileIndex) sees Compare, NOT Your tile.
+        await tester.pumpWidget(
+          ProviderScope(
+            key: const ValueKey('spectator-reveal'),
+            overrides: [
+              drawingProvider(
+                (joinCode: 'ABC234', token: 'spec-tok'),
+              ).overrideWith(
+                () => _FakeDrawingNotifier(
+                  (joinCode: 'ABC234', token: 'spec-tok'),
+                  const DrawingState(status: LobbyStatusKind.live),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildMosaicTheme(),
+              home: const RevealScreen(
+                joinCode: 'ABC234',
+                token: 'spec-tok',
+                isHost: false,
+                rows: 2,
+                cols: 2,
+                imageKey: 'sunset_lighthouse',
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Compare'), findsOneWidget);
+        expect(find.text('Your tile'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

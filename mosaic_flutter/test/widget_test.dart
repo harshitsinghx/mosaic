@@ -1,9 +1,11 @@
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mosaic/config/app_config.dart';
 import 'package:mosaic/config/drawing_palette.dart';
 import 'package:mosaic/config/game_pictures.dart';
+import 'package:mosaic/config/image_pixel_sampler.dart';
 import 'package:mosaic/config/round_timer.dart';
 import 'package:mosaic/state/session_storage.dart';
 import 'package:mosaic/state/session_storage_backend.dart';
@@ -90,7 +92,6 @@ void main() {
         expect(loadedB?.token, 'player-token-b');
         expect(loadedB?.nickname, 'Maya');
 
-        // Corrupt JSON is cleared cleanly.
         final badBackend = InMemorySessionStorageBackend();
         await badBackend.write(SessionStore.storageKey, '{not valid json');
         final badStore = SessionStore(badBackend);
@@ -152,12 +153,134 @@ void main() {
         (x: 1.0, y: 1.0),
       );
     });
+
+    test(
+      'recordRecentColor deduplicates, orders newest-first, and caps at 5',
+      () {
+        var list = <String>[];
+        for (final c in [
+          '#111111',
+          '#222222',
+          '#333333',
+          '#444444',
+          '#555555',
+          '#666666',
+        ]) {
+          list = DrawingPalette.recordRecentColor(list, c);
+        }
+        expect(list, ['#666666', '#555555', '#444444', '#333333', '#222222']);
+
+        // Re-picking an existing colour moves it to front without duplicating.
+        list = DrawingPalette.recordRecentColor(list, '#333333');
+        expect(list, ['#333333', '#666666', '#555555', '#444444', '#222222']);
+      },
+    );
+  });
+
+  group('ImagePixelSampler', () {
+    test('maps tile coordinates accurately for 2x2, 2x3, 3x4, and 4x4 grids', () {
+      // Build a 12x12 synthetic RGBA image where every pixel encodes (x, y) in R,G.
+      const w = 12;
+      const h = 12;
+      final rgba = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final i = (y * w + x) * 4;
+          rgba[i] = x * 10; // R
+          rgba[i + 1] = y * 10; // G
+          rgba[i + 2] = 0xAB; // B
+          rgba[i + 3] = 0xFF; // A
+        }
+      }
+
+      String hexForPixel(int px, int py) {
+        String h2(int v) => v.toRadixString(16).padLeft(2, '0');
+        return '#${h2(px * 10)}${h2(py * 10)}AB'.toUpperCase();
+      }
+
+      // 2x2: bottom-right tile (1,1) center -> (9, 9)
+      expect(
+        ImagePixelSampler.sampleNormalizedHex(
+          rgba: rgba,
+          width: w,
+          height: h,
+          rows: 2,
+          cols: 2,
+          row: 1,
+          col: 1,
+          localX: 0.5,
+          localY: 0.5,
+        ),
+        hexForPixel(9, 9),
+      );
+
+      // 2x3: tile (0,2) center -> col 2 of 3 is [8..12), row 0 of 2 is [0..6) -> (10, 3)
+      expect(
+        ImagePixelSampler.sampleNormalizedHex(
+          rgba: rgba,
+          width: w,
+          height: h,
+          rows: 2,
+          cols: 3,
+          row: 0,
+          col: 2,
+          localX: 0.5,
+          localY: 0.5,
+        ),
+        hexForPixel(10, 3),
+      );
+
+      // 3x4: tile (2,1) center -> col 1 of 4 is [3..6), row 2 of 3 is [8..12) -> (4, 10)
+      expect(
+        ImagePixelSampler.sampleNormalizedHex(
+          rgba: rgba,
+          width: w,
+          height: h,
+          rows: 3,
+          cols: 4,
+          row: 2,
+          col: 1,
+          localX: 0.5,
+          localY: 0.5,
+        ),
+        hexForPixel(4, 10),
+      );
+
+      // 4x4: top-left tile (0,0) edge (0,0) and bottom-right corner (1,1) clamp cleanly.
+      expect(
+        ImagePixelSampler.sampleNormalizedHex(
+          rgba: rgba,
+          width: w,
+          height: h,
+          rows: 4,
+          cols: 4,
+          row: 0,
+          col: 0,
+          localX: 0.0,
+          localY: 0.0,
+        ),
+        hexForPixel(0, 0),
+      );
+      expect(
+        ImagePixelSampler.sampleNormalizedHex(
+          rgba: rgba,
+          width: w,
+          height: h,
+          rows: 4,
+          cols: 4,
+          row: 3,
+          col: 3,
+          localX: 1.0,
+          localY: 1.0,
+        ),
+        hexForPixel(11, 11),
+      );
+    });
   });
 
   group('RoundTimer helpers', () {
     test('corrects local clock skew using serverOffset', () {
       final serverNow = DateTime.utc(2026, 1, 1, 12, 0, 0);
-      // Local device clock is 5 minutes FAST.
       final localNow = DateTime.utc(2026, 1, 1, 12, 5, 0);
       final offset = RoundTimer.computeServerOffset(
         serverNow: serverNow,

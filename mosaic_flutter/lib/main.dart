@@ -133,6 +133,7 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
             rows: assignment.rows ?? 2,
             cols: assignment.cols ?? 2,
             imageKey: assignment.imageKey,
+            playerTileIndex: assignment.tileIndex,
           ),
         );
         return;

@@ -7,6 +7,7 @@ import 'package:mosaic_client/mosaic_client.dart';
 
 import '../config/drawing_palette.dart';
 import '../config/game_pictures.dart';
+import '../config/image_pixel_sampler.dart';
 import '../state/drawing_provider.dart';
 import '../state/room_providers.dart';
 import '../state/session_storage.dart';
@@ -51,7 +52,10 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   bool _timeLocked = false;
 
   String _selectedColor = DrawingPalette.colors.first.hex;
+  List<String> _recentPickedColors = const [];
   bool _isEraser = false;
+  bool _isEyedropper = false;
+  bool _isPickingColor = false;
   double _selectedWidth = DrawingPalette.brushSizes[1].width;
   bool _showGuide = true;
 
@@ -173,9 +177,57 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
           rows: rows,
           cols: cols,
           imageKey: imageKey,
+          playerTileIndex: _assignment?.tileIndex,
         ),
       ),
     );
+  }
+
+  Future<void> _pickColorAt({
+    required Offset localPosition,
+    required Size size,
+    required String assetPath,
+    required int rows,
+    required int cols,
+    required int row,
+    required int col,
+  }) async {
+    if (_isPickingColor) return;
+    setState(() => _isPickingColor = true);
+    try {
+      final pixels = await ImagePixelSampler.loadAsset(assetPath);
+      final normalized = DrawingPalette.normalizePoint(
+        localPosition: localPosition,
+        size: size,
+      );
+      final hex = pixels.sampleTileHex(
+        rows: rows,
+        cols: cols,
+        row: row,
+        col: col,
+        localX: normalized.x,
+        localY: normalized.y,
+      );
+      if (!mounted) return;
+      setState(() {
+        _selectedColor = hex;
+        _recentPickedColors = DrawingPalette.recordRecentColor(
+          _recentPickedColors,
+          hex,
+        );
+        _isEraser = false;
+        _isEyedropper = false;
+        _isPickingColor = false;
+        _sendError = null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isEyedropper = false;
+        _isPickingColor = false;
+        _sendError = 'Could not read colour from the picture.';
+      });
+    }
   }
 
   void _startStroke(Offset localPosition, Size size) {
@@ -756,29 +808,53 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                       constraints.maxWidth,
                       constraints.maxHeight,
                     );
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onPanDown: _timeLocked
-                          ? null
-                          : (details) =>
-                                _startStroke(details.localPosition, canvasSize),
-                      onPanUpdate: _timeLocked
-                          ? null
-                          : (details) => _extendStroke(
-                              details.localPosition,
-                              canvasSize,
-                            ),
-                      onPanEnd: _timeLocked ? null : (_) => _endStroke(),
-                      onPanCancel: _timeLocked ? null : _endStroke,
-                      child: StrokeCanvas(
-                        strokes: combinedStrokes,
-                        activeStroke: activeStroke,
-                        guideAssetPath: picture?.assetPath,
-                        rows: rows,
-                        cols: cols,
-                        row: coords.row,
-                        col: coords.col,
-                        showGuide: _showGuide,
+                    return MouseRegion(
+                      cursor: _isEyedropper
+                          ? SystemMouseCursors.precise
+                          : SystemMouseCursors.basic,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: _isEyedropper && picture != null
+                            ? (details) => unawaited(
+                                _pickColorAt(
+                                  localPosition: details.localPosition,
+                                  size: canvasSize,
+                                  assetPath: picture.assetPath,
+                                  rows: rows,
+                                  cols: cols,
+                                  row: coords.row,
+                                  col: coords.col,
+                                ),
+                              )
+                            : null,
+                        onPanDown: _timeLocked || _isEyedropper
+                            ? null
+                            : (details) => _startStroke(
+                                details.localPosition,
+                                canvasSize,
+                              ),
+                        onPanUpdate: _timeLocked || _isEyedropper
+                            ? null
+                            : (details) => _extendStroke(
+                                details.localPosition,
+                                canvasSize,
+                              ),
+                        onPanEnd: _timeLocked || _isEyedropper
+                            ? null
+                            : (_) => _endStroke(),
+                        onPanCancel: _timeLocked || _isEyedropper
+                            ? null
+                            : _endStroke,
+                        child: StrokeCanvas(
+                          strokes: combinedStrokes,
+                          activeStroke: activeStroke,
+                          guideAssetPath: picture?.assetPath,
+                          rows: rows,
+                          cols: cols,
+                          row: coords.row,
+                          col: coords.col,
+                          showGuide: _showGuide,
+                        ),
                       ),
                     );
                   },
@@ -786,7 +862,17 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          if (_isEyedropper) ...[
+            const SizedBox(height: 12),
+            const StatusBanner(
+              icon: Icons.colorize_rounded,
+              backgroundColor: MosaicColors.marigoldSoft,
+              textColor: MosaicColors.ink,
+              message:
+                  'Tap any spot on your tile to pick its exact colour from the original picture.',
+            ),
+          ],
+          const SizedBox(height: 14),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -830,28 +916,115 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                       onTap: () => setState(() => _selectedWidth = brush.width),
                     ),
                   _ToolbarPill(
+                    icon: Icons.colorize_rounded,
+                    label: 'Pick',
+                    selected: _isEyedropper,
+                    selectedColor: MosaicColors.marigoldSoft,
+                    enabled: !_timeLocked && picture != null,
+                    onTap: () => setState(() {
+                      _isEyedropper = !_isEyedropper;
+                      if (_isEyedropper) _isEraser = false;
+                    }),
+                  ),
+                  _ToolbarPill(
                     icon: Icons.auto_fix_high_rounded,
                     label: 'Eraser',
                     selected: _isEraser,
                     selectedColor: MosaicColors.mintSoft,
-                    onTap: () => setState(() => _isEraser = !_isEraser),
+                    onTap: () => setState(() {
+                      _isEraser = !_isEraser;
+                      if (_isEraser) _isEyedropper = false;
+                    }),
                   ),
                 ],
               ),
             ],
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Active selected colour readout + last 5 picked colours.
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: MosaicColors.surfaceTint,
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(color: MosaicColors.ink, width: 1.6),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 16,
+                      height: 16,
+                      decoration: BoxDecoration(
+                        color: _isEraser
+                            ? Colors.white
+                            : DrawingPalette.colorForToken(_selectedColor),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: MosaicColors.ink, width: 1.5),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _isEraser ? 'ERASER' : _selectedColor,
+                      style: monoCodeStyle(
+                        fontSize: 11,
+                        letterSpacing: 0.6,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_recentPickedColors.isNotEmpty) ...[
+                Text(
+                  'PICKED:',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: MosaicColors.inkMuted,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+                for (final pickedHex in _recentPickedColors)
+                  _ColorSwatchButton(
+                    color: DrawingPalette.colorForToken(pickedHex),
+                    tooltip: 'Picked $pickedHex',
+                    selected:
+                        !_isEraser &&
+                        !_isEyedropper &&
+                        _selectedColor == pickedHex,
+                    onTap: () => setState(() {
+                      _selectedColor = pickedHex;
+                      _isEraser = false;
+                      _isEyedropper = false;
+                    }),
+                  ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          // 8 preset colour swatches.
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
             children: [
               for (final swatch in DrawingPalette.colors)
                 _ColorSwatchButton(
                   color: swatch.color,
                   tooltip: swatch.label,
-                  selected: !_isEraser && _selectedColor == swatch.hex,
+                  selected:
+                      !_isEraser &&
+                      !_isEyedropper &&
+                      _selectedColor == swatch.hex,
                   onTap: () => setState(() {
                     _selectedColor = swatch.hex;
                     _isEraser = false;
+                    _isEyedropper = false;
                   }),
                 ),
             ],
@@ -1033,10 +1206,14 @@ class _ColorSwatchButton extends StatelessWidget {
                   : null,
             ),
             child: selected
-                ? const Icon(
+                ? Icon(
                     Icons.check_rounded,
                     size: 16,
-                    color: Colors.white,
+                    color:
+                        ThemeData.estimateBrightnessForColor(color) ==
+                            Brightness.light
+                        ? MosaicColors.ink
+                        : Colors.white,
                   )
                 : null,
           ),
