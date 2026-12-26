@@ -482,22 +482,38 @@ class _PictureChooserCard extends StatelessWidget {
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 16),
-          Row(
-            children: [
-              for (var i = 0; i < GamePictures.all.length; i++) ...[
-                if (i > 0) const SizedBox(width: 12),
-                Expanded(
-                  child: _PictureOptionTile(
-                    picture: GamePictures.all[i],
-                    isSelected: GamePictures.all[i].key == selectedImageKey,
-                    onTap: () => onSelect(GamePictures.all[i].key),
-                  ),
-                ),
-              ],
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const spacing = 10.0;
+              final perRow = constraints.maxWidth >= 520
+                  ? 5
+                  : constraints.maxWidth >= 360
+                  ? 3
+                  : 2;
+              final tileWidth =
+                  (constraints.maxWidth - spacing * (perRow - 1)) / perRow;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  for (final picture in GamePictures.all)
+                    SizedBox(
+                      width: tileWidth,
+                      child: _PictureOptionTile(
+                        picture: picture,
+                        isSelected: picture.key == selectedImageKey,
+                        onTap: () => onSelect(picture.key),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 18),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 'ROUND TIMER',
@@ -507,15 +523,12 @@ class _PictureChooserCard extends StatelessWidget {
                   letterSpacing: 1.0,
                 ),
               ),
-              const SizedBox(width: 12),
-              for (final seconds in RoundTimer.allowedDurations) ...[
+              for (final seconds in RoundTimer.allowedDurations)
                 _DurationChip(
                   seconds: seconds,
                   selected: seconds == selectedDuration,
                   onTap: () => onSelectDuration(seconds),
                 ),
-                const SizedBox(width: 8),
-              ],
             ],
           ),
           if (startError != null) ...[
@@ -636,6 +649,32 @@ class _PictureOptionTile extends StatelessWidget {
                       child: Image.asset(
                         picture.assetPath,
                         fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 5,
+                    left: 5,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: picture.isEasy
+                            ? MosaicColors.mintSoft
+                            : MosaicColors.marigoldSoft,
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(color: MosaicColors.ink, width: 1.3),
+                      ),
+                      child: Text(
+                        picture.difficulty.label,
+                        style: const TextStyle(
+                          color: MosaicColors.ink,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          height: 1.1,
+                        ),
                       ),
                     ),
                   ),
@@ -846,13 +885,15 @@ class _PlayerRosterCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 'Players in Lobby',
                 style: Theme.of(context).textTheme.headlineMedium,
               ),
-              const SizedBox(width: 12),
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 220),
                 transitionBuilder: (child, animation) =>

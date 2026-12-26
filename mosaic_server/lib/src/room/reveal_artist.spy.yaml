@@ -1,0 +1,4 @@
+class: RevealArtist
+fields:
+  tileIndex: int
+  nickname: String

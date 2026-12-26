@@ -1,0 +1,7 @@
+class: RevealEvent
+fields:
+  type: RevealEventType
+  emoji: String?
+  reactionId: String?
+  tileIndex: int?
+  artists: List<RevealArtist>?

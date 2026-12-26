@@ -4,11 +4,17 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mosaic/config/app_config.dart';
+import 'package:mosaic/config/game_pictures.dart';
+import 'package:mosaic/config/image_pixel_sampler.dart';
 import 'package:mosaic/main.dart';
 import 'package:mosaic/screens/host_game_screen.dart';
+import 'package:mosaic/screens/host_lobby_screen.dart';
 import 'package:mosaic/screens/player_tile_screen.dart';
 import 'package:mosaic/screens/reveal_screen.dart';
+import 'package:mosaic/widgets/picture_tile_view.dart';
 import 'package:mosaic/state/drawing_provider.dart';
+import 'package:mosaic/state/reveal_provider.dart';
 import 'package:mosaic/state/room_providers.dart';
 import 'package:mosaic/state/session_storage.dart';
 import 'package:mosaic/state/session_storage_backend.dart';
@@ -35,6 +41,17 @@ class _FakeDrawingNotifier extends DrawingNotifier {
 
   @override
   DrawingState build() => _initial;
+
+  @override
+  void retry() {}
+}
+
+class _FakeRevealNotifier extends RevealNotifier {
+  _FakeRevealNotifier(super.streamKey, this._initial);
+  final RevealState _initial;
+
+  @override
+  RevealState build() => _initial;
 
   @override
   void retry() {}
@@ -639,6 +656,12 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              appConfigProvider.overrideWithValue(
+                const AppConfig(
+                  apiUrl: 'http://localhost:8080',
+                  joinBaseUrl: 'http://localhost:8082',
+                ),
+              ),
               lobbyProvider('ABC234').overrideWith(
                 () => _FakeLobbyNotifier(
                   'ABC234',
@@ -699,6 +722,14 @@ void main() {
                   const DrawingState(status: LobbyStatusKind.live),
                 ),
               ),
+              revealProvider(
+                (joinCode: 'ABC234', token: 'p1-tok'),
+              ).overrideWith(
+                () => _FakeRevealNotifier(
+                  (joinCode: 'ABC234', token: 'p1-tok'),
+                  const RevealState(status: LobbyStatusKind.live),
+                ),
+              ),
             ],
             child: MaterialApp(
               theme: buildMosaicTheme(),
@@ -738,6 +769,14 @@ void main() {
                   const DrawingState(status: LobbyStatusKind.live),
                 ),
               ),
+              revealProvider(
+                (joinCode: 'ABC234', token: 'spec-tok'),
+              ).overrideWith(
+                () => _FakeRevealNotifier(
+                  (joinCode: 'ABC234', token: 'spec-tok'),
+                  const RevealState(status: LobbyStatusKind.live),
+                ),
+              ),
             ],
             child: MaterialApp(
               theme: buildMosaicTheme(),
@@ -758,5 +797,127 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'HostLobbyScreen picture picker shows 5 Easy/Detailed pictures cleanly on ${size.label}',
+      (tester) async {
+        tester.view.physicalSize = size.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final now = DateTime.now().toUtc();
+        final waitingSnap = RoomSnapshot(
+          joinCode: 'ABC234',
+          state: RoomState.waiting,
+          players: [
+            LobbyPlayer(id: 1, nickname: 'Alice', joinedAt: now),
+            LobbyPlayer(id: 2, nickname: 'Bob', joinedAt: now),
+          ],
+          playerCount: 2,
+          serverNow: now,
+        );
+        final resumed = HostRoomSession(
+          joinCode: 'ABC234',
+          state: RoomState.waiting,
+          createdAt: now,
+          joinBaseUrl: 'http://localhost:8082',
+          snapshot: waitingSnap,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey('lobby-picker-${size.label}'),
+            overrides: [
+              appConfigProvider.overrideWithValue(
+                const AppConfig(
+                  apiUrl: 'http://localhost:8080',
+                  joinBaseUrl: 'http://localhost:8082',
+                ),
+              ),
+              lobbyProvider('ABC234').overrideWith(
+                () => _FakeLobbyNotifier(
+                  'ABC234',
+                  LobbyState(
+                    joinCode: 'ABC234',
+                    status: LobbyStatusKind.live,
+                    snapshot: waitingSnap,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildMosaicTheme(),
+              home: HostLobbyScreen(
+                resumedSession: resumed,
+                resumedHostToken: 'host-tok',
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Easy'), findsNWidgets(2));
+        expect(find.text('Detailed'), findsNWidgets(3));
+        expect(find.text('Big Rainbow'), findsOneWidget);
+        expect(find.text('Friendly Fish'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
+
+  testWidgets(
+    'Big Rainbow and Friendly Fish assets are 512x512, <=6 colours, and crop cleanly',
+    (tester) async {
+      for (final key in const ['big_rainbow', 'friendly_fish']) {
+        final pic = GamePictures.byKey(key)!;
+        final decoded = (await tester.runAsync(
+          () => ImagePixelSampler.loadAsset(pic.assetPath),
+        ))!;
+        expect(decoded.width, 512);
+        expect(decoded.height, 512);
+
+        final colors = <int>{};
+        for (var i = 0; i < decoded.rgba.length; i += 4) {
+          colors.add(
+            (decoded.rgba[i] << 16) |
+                (decoded.rgba[i + 1] << 8) |
+                decoded.rgba[i + 2],
+          );
+        }
+        expect(colors.length, lessThanOrEqualTo(6));
+
+        // Sample center of tile (1,1) in a 3x3 grid -> valid opaque #RRGGBB.
+        final hex = decoded.sampleTileHex(
+          rows: 3,
+          cols: 3,
+          row: 1,
+          col: 1,
+          localX: 0.5,
+          localY: 0.5,
+        );
+        expect(RegExp(r'^#[0-9A-F]{6}$').hasMatch(hex), isTrue);
+
+        // Render cropped tile in PictureTileView cleanly for 2x2 and 3x3.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 200,
+                height: 200,
+                child: PictureTileView(
+                  assetPath: pic.assetPath,
+                  rows: 3,
+                  cols: 3,
+                  row: 0,
+                  col: 2,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 }

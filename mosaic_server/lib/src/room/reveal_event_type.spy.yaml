@@ -1,0 +1,5 @@
+enum: RevealEventType
+values:
+  - snapshot
+  - reaction
+  - spotlight

@@ -1,14 +1,18 @@
 /// Server allowlist of built-in Mosaic picture keys, timer durations, and
 /// grid-sizing logic.
 abstract final class RoomImages {
-  /// Stable image keys matching the Flutter asset pictures.
+  /// Stable image keys matching the Flutter asset pictures (easy first).
   static const List<String> allowedKeys = [
+    'big_rainbow',
+    'friendly_fish',
     'sunset_lighthouse',
     'cozy_island',
     'space_rocket',
   ];
 
   static const Set<String> _allowedKeySet = {
+    'big_rainbow',
+    'friendly_fish',
     'sunset_lighthouse',
     'cozy_island',
     'space_rocket',

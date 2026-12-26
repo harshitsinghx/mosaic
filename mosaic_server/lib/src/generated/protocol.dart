@@ -27,6 +27,9 @@ import 'room/lobby_player.dart' as _idab5zy1;
 import 'room/participant.dart' as _iqwax32o;
 import 'room/player_assignment.dart' as _it3ejcfm;
 import 'room/public_stroke.dart' as _i77wswjm;
+import 'room/reveal_artist.dart' as _itqu0isw;
+import 'room/reveal_event.dart' as _inhiv5wm;
+import 'room/reveal_event_type.dart' as _icl5uum4;
 import 'room/room.dart' as _iqvfhyvd;
 import 'room/room_error_code.dart' as _ie698fbs;
 import 'room/room_exception.dart' as _i3cltbf6;
@@ -46,6 +49,9 @@ export 'room/lobby_player.dart';
 export 'room/participant.dart';
 export 'room/player_assignment.dart';
 export 'room/public_stroke.dart';
+export 'room/reveal_artist.dart';
+export 'room/reveal_event.dart';
+export 'room/reveal_event_type.dart';
 export 'room/room.dart';
 export 'room/room_error_code.dart';
 export 'room/room_exception.dart';
@@ -79,6 +85,9 @@ class Protocol extends _is.DatabaseSerializationManager
           _is.getType<_iqwax32o.Participant>,
           _is.getType<_it3ejcfm.PlayerAssignment>,
           _is.getType<_i77wswjm.PublicStroke>,
+          _is.getType<_itqu0isw.RevealArtist>,
+          _is.getType<_inhiv5wm.RevealEvent>,
+          _is.getType<_icl5uum4.RevealEventType>,
           _is.getType<_iqvfhyvd.Room>,
           _is.getType<_ie698fbs.RoomErrorCode>,
           _is.getType<_i3cltbf6.RoomException>,
@@ -98,6 +107,9 @@ class Protocol extends _is.DatabaseSerializationManager
           _is.getType<_iqwax32o.Participant?>,
           _is.getType<_it3ejcfm.PlayerAssignment?>,
           _is.getType<_i77wswjm.PublicStroke?>,
+          _is.getType<_itqu0isw.RevealArtist?>,
+          _is.getType<_inhiv5wm.RevealEvent?>,
+          _is.getType<_icl5uum4.RevealEventType?>,
           _is.getType<_iqvfhyvd.Room?>,
           _is.getType<_ie698fbs.RoomErrorCode?>,
           _is.getType<_i3cltbf6.RoomException?>,
@@ -108,6 +120,8 @@ class Protocol extends _is.DatabaseSerializationManager
           _is.getType<_ia1epquo.StrokePoint?>,
           _is.getType<_i2qd93ap.UndoneGesture?>,
           _is.getType<List<_ia1epquo.StrokePoint>>,
+          _is.getType<List<_itqu0isw.RevealArtist>>,
+          _is.getType<List<_itqu0isw.RevealArtist>?>,
           _is.getType<List<_idab5zy1.LobbyPlayer>>,
         ],
         modules: const [
@@ -126,6 +140,9 @@ class Protocol extends _is.DatabaseSerializationManager
           'Participant',
           'PlayerAssignment',
           'PublicStroke',
+          'RevealArtist',
+          'RevealEvent',
+          'RevealEventType',
           'Room',
           'RoomErrorCode',
           'RoomException',
@@ -674,6 +691,15 @@ class Protocol extends _is.DatabaseSerializationManager
     if (t == _i77wswjm.PublicStroke) {
       return _i77wswjm.PublicStroke.fromJson(data) as T;
     }
+    if (t == _itqu0isw.RevealArtist) {
+      return _itqu0isw.RevealArtist.fromJson(data) as T;
+    }
+    if (t == _inhiv5wm.RevealEvent) {
+      return _inhiv5wm.RevealEvent.fromJson(data) as T;
+    }
+    if (t == _icl5uum4.RevealEventType) {
+      return _icl5uum4.RevealEventType.fromJson(data) as T;
+    }
     if (t == _iqvfhyvd.Room) {
       return _iqvfhyvd.Room.fromJson(data) as T;
     }
@@ -734,6 +760,16 @@ class Protocol extends _is.DatabaseSerializationManager
     if (t == _is.getType<_i77wswjm.PublicStroke?>()) {
       return (data != null ? _i77wswjm.PublicStroke.fromJson(data) : null) as T;
     }
+    if (t == _is.getType<_itqu0isw.RevealArtist?>()) {
+      return (data != null ? _itqu0isw.RevealArtist.fromJson(data) : null) as T;
+    }
+    if (t == _is.getType<_inhiv5wm.RevealEvent?>()) {
+      return (data != null ? _inhiv5wm.RevealEvent.fromJson(data) : null) as T;
+    }
+    if (t == _is.getType<_icl5uum4.RevealEventType?>()) {
+      return (data != null ? _icl5uum4.RevealEventType.fromJson(data) : null)
+          as T;
+    }
     if (t == _is.getType<_iqvfhyvd.Room?>()) {
       return (data != null ? _iqvfhyvd.Room.fromJson(data) : null) as T;
     }
@@ -770,6 +806,20 @@ class Protocol extends _is.DatabaseSerializationManager
               .toList()
           as T;
     }
+    if (t == List<_itqu0isw.RevealArtist>) {
+      return (data as List)
+              .map((e) => deserialize<_itqu0isw.RevealArtist>(e))
+              .toList()
+          as T;
+    }
+    if (t == _is.getType<List<_itqu0isw.RevealArtist>?>()) {
+      return (data != null
+              ? (data as List)
+                    .map((e) => deserialize<_itqu0isw.RevealArtist>(e))
+                    .toList()
+              : null)
+          as T;
+    }
     if (t == List<_idab5zy1.LobbyPlayer>) {
       return (data as List)
               .map((e) => deserialize<_idab5zy1.LobbyPlayer>(e))
@@ -801,6 +851,9 @@ class Protocol extends _is.DatabaseSerializationManager
       _iqwax32o.Participant => 'Participant',
       _it3ejcfm.PlayerAssignment => 'PlayerAssignment',
       _i77wswjm.PublicStroke => 'PublicStroke',
+      _itqu0isw.RevealArtist => 'RevealArtist',
+      _inhiv5wm.RevealEvent => 'RevealEvent',
+      _icl5uum4.RevealEventType => 'RevealEventType',
       _iqvfhyvd.Room => 'Room',
       _ie698fbs.RoomErrorCode => 'RoomErrorCode',
       _i3cltbf6.RoomException => 'RoomException',
@@ -844,6 +897,12 @@ class Protocol extends _is.DatabaseSerializationManager
         return 'PlayerAssignment';
       case _i77wswjm.PublicStroke():
         return 'PublicStroke';
+      case _itqu0isw.RevealArtist():
+        return 'RevealArtist';
+      case _inhiv5wm.RevealEvent():
+        return 'RevealEvent';
+      case _icl5uum4.RevealEventType():
+        return 'RevealEventType';
       case _iqvfhyvd.Room():
         return 'Room';
       case _ie698fbs.RoomErrorCode():
@@ -917,6 +976,15 @@ class Protocol extends _is.DatabaseSerializationManager
     }
     if (dataClassName == 'PublicStroke') {
       return deserialize<_i77wswjm.PublicStroke>(data['data']);
+    }
+    if (dataClassName == 'RevealArtist') {
+      return deserialize<_itqu0isw.RevealArtist>(data['data']);
+    }
+    if (dataClassName == 'RevealEvent') {
+      return deserialize<_inhiv5wm.RevealEvent>(data['data']);
+    }
+    if (dataClassName == 'RevealEventType') {
+      return deserialize<_icl5uum4.RevealEventType>(data['data']);
     }
     if (dataClassName == 'Room') {
       return deserialize<_iqvfhyvd.Room>(data['data']);

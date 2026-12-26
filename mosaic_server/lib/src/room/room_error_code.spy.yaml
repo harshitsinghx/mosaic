@@ -15,3 +15,6 @@ values:
   - invalidDuration
   - timeUp
   - invalidTile
+  - roomNotEnded
+  - invalidReaction
+  - rateLimited

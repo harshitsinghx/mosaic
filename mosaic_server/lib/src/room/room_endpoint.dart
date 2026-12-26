@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:serverpod/serverpod.dart';
 
 import '../generated/protocol.dart';
+import 'reveal_hub.dart';
 import 'room_images.dart';
 import 'room_utils.dart';
 import 'stroke_batcher.dart';
@@ -1398,6 +1399,263 @@ class RoomEndpoint extends Endpoint {
           }
           yield incoming;
         }
+      }
+    } finally {
+      session.messages.removeListener(channel, onEvent);
+      if (!updates.isClosed) {
+        unawaited(updates.close());
+      }
+    }
+  }
+
+  /// Sends one ephemeral live emoji reaction on the Reveal screen.
+  ///
+  /// Verifies the caller's token (host, player, or spectator), confirms the
+  /// room has ended, enforces the strict 7-emoji allowlist, and rate-limits
+  /// each person to ~2 reactions per second. Never writes to PostgreSQL.
+  Future<void> sendReaction(
+    Session session,
+    String code,
+    String token,
+    String emoji,
+  ) async {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = token.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Session is invalid.',
+      );
+    }
+
+    if (!RevealHub.isAllowedEmoji(emoji)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidReaction,
+        message: 'That emoji reaction is not allowed.',
+      );
+    }
+
+    final rawRoom = await Room.db.findFirstRow(
+      session,
+      where: (t) => t.joinCode.equals(normalizedCode),
+    );
+    if (rawRoom == null) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotFound,
+        message: 'Room "$normalizedCode" was not found.',
+      );
+    }
+
+    final room = await _autoFinishIfExpired(session, rawRoom);
+    if (room.state != RoomState.ended) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotEnded,
+        message: 'Reactions are only available after the round ends.',
+      );
+    }
+
+    final String senderId;
+    if (RoomUtils.constantTimeEquals(room.hostToken, cleanedToken)) {
+      senderId = 'host';
+    } else {
+      final participant = await Participant.db.findFirstRow(
+        session,
+        where: (t) => t.roomId.equals(room.id!) & t.token.equals(cleanedToken),
+      );
+      if (participant == null ||
+          !RoomUtils.constantTimeEquals(participant.token, cleanedToken)) {
+        throw RoomException(
+          code: RoomErrorCode.unauthorized,
+          message: 'Session is invalid.',
+        );
+      }
+      senderId = 'p:${participant.id}';
+    }
+
+    final rateKey = '$normalizedCode:$senderId';
+    if (!RevealHub.allowReaction(rateKey)) {
+      throw RoomException(
+        code: RoomErrorCode.rateLimited,
+        message: 'Slow down a little before reacting again.',
+      );
+    }
+
+    await session.messages.postMessage(
+      RevealHub.revealChannel(normalizedCode),
+      RevealEvent(
+        type: RevealEventType.reaction,
+        emoji: emoji,
+        reactionId: RevealHub.nextReactionId(),
+      ),
+    );
+  }
+
+  /// Sets (or clears with `null`) the host's spotlighted tile on the Reveal
+  /// screen, broadcasting to every player and spectator in the room.
+  Future<void> spotlightTile(
+    Session session,
+    String code,
+    String hostToken,
+    int? tileIndex,
+  ) async {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = hostToken.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Only the host can spotlight a tile.',
+      );
+    }
+
+    final rawRoom = await Room.db.findFirstRow(
+      session,
+      where: (t) => t.joinCode.equals(normalizedCode),
+    );
+    if (rawRoom == null) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotFound,
+        message: 'Room "$normalizedCode" was not found.',
+      );
+    }
+
+    final room = await _autoFinishIfExpired(session, rawRoom);
+    if (!RoomUtils.constantTimeEquals(room.hostToken, cleanedToken)) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Only the host can spotlight a tile.',
+      );
+    }
+
+    if (room.state != RoomState.ended) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotEnded,
+        message: 'Tile spotlight is only available after the round ends.',
+      );
+    }
+
+    if (tileIndex != null) {
+      final totalTiles = (room.rows ?? 0) * (room.cols ?? 0);
+      if (tileIndex < 0 || tileIndex >= totalTiles) {
+        throw RoomException(
+          code: RoomErrorCode.invalidTile,
+          message: 'Invalid tile index.',
+        );
+      }
+    }
+
+    RevealHub.setSpotlight(normalizedCode, tileIndex);
+
+    await session.messages.postMessage(
+      RevealHub.revealChannel(normalizedCode),
+      RevealEvent(
+        type: RevealEventType.spotlight,
+        tileIndex: tileIndex,
+      ),
+    );
+  }
+
+  /// Streams Reveal-only state: first a `snapshot` with token-free artist names
+  /// and the host's currently highlighted tile, then live emoji `reaction`
+  /// and host `spotlight` events without missing events.
+  Stream<RevealEvent> watchReveal(
+    Session session,
+    String code,
+    String token,
+  ) async* {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = token.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Session is invalid.',
+      );
+    }
+
+    final channel = RevealHub.revealChannel(normalizedCode);
+    final updates = StreamController<RevealEvent>();
+    void onEvent(SerializableModel message) {
+      if (message is RevealEvent && !updates.isClosed) {
+        updates.add(message);
+      }
+    }
+
+    session.messages.addListener(channel, onEvent);
+    try {
+      final rawRoom = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.joinCode.equals(normalizedCode),
+      );
+      if (rawRoom == null) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotFound,
+          message: 'Room "$normalizedCode" was not found.',
+        );
+      }
+
+      final room = await _autoFinishIfExpired(session, rawRoom);
+      final isHost = RoomUtils.constantTimeEquals(room.hostToken, cleanedToken);
+      if (!isHost) {
+        final participant = await Participant.db.findFirstRow(
+          session,
+          where: (t) =>
+              t.roomId.equals(room.id!) & t.token.equals(cleanedToken),
+        );
+        if (participant == null ||
+            !RoomUtils.constantTimeEquals(participant.token, cleanedToken)) {
+          throw RoomException(
+            code: RoomErrorCode.unauthorized,
+            message: 'Session is invalid.',
+          );
+        }
+      }
+
+      if (room.state != RoomState.ended) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotEnded,
+          message: 'Reveal details are only available after the round ends.',
+        );
+      }
+
+      final participants = await Participant.db.find(
+        session,
+        where: (t) => t.roomId.equals(room.id!),
+        orderByList: (t) => [t.joinedAt.asc(), t.id.asc()],
+      );
+      final artists = <RevealArtist>[
+        for (final p in participants)
+          if (p.tileIndex != null)
+            RevealArtist(tileIndex: p.tileIndex!, nickname: p.nickname),
+      ];
+
+      yield RevealEvent(
+        type: RevealEventType.snapshot,
+        tileIndex: RevealHub.getSpotlight(normalizedCode),
+        artists: artists,
+      );
+
+      await for (final incoming in updates.stream) {
+        yield incoming;
       }
     } finally {
       session.messages.removeListener(channel, onEvent);

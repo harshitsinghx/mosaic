@@ -26,6 +26,8 @@ import 'package:mosaic_server/src/generated/room/player_assignment.dart'
     as _i47cw2ab;
 import 'package:mosaic_server/src/generated/room/public_stroke.dart'
     as _i8z01iq3;
+import 'package:mosaic_server/src/generated/room/reveal_event.dart'
+    as _iu5gxa82;
 import 'package:mosaic_server/src/generated/room/room_snapshot.dart'
     as _ihwpoi6s;
 import 'package:mosaic_server/src/generated/room/stroke_input.dart'
@@ -1152,6 +1154,117 @@ class _RoomEndpoint {
               createSessionCallback: (_) => _localUniqueSession,
               endpointPath: 'room',
               methodName: 'watchDrawing',
+              arguments: {
+                'code': code,
+                'token': token,
+              },
+              requestedInputStreams: [],
+              serializationManager: _serializationManager,
+            );
+        await _localTestStreamManager.callStreamMethod(
+          _localCallContext,
+          _localUniqueSession,
+          {},
+        );
+      },
+      _localTestStreamManager.outputStreamController,
+    );
+    return _localTestStreamManager.outputStreamController.stream;
+  }
+
+  _ida.Future<void> sendReaction(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String token,
+    String emoji,
+  ) async {
+    return _ist.callAwaitableFunctionAndHandleExceptions(() async {
+      var _localUniqueSession =
+          (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+            endpoint: 'room',
+            method: 'sendReaction',
+          );
+      try {
+        var _localCallContext = await _endpointDispatch.getMethodCallContext(
+          createSessionCallback: (_) => _localUniqueSession,
+          endpointPath: 'room',
+          methodName: 'sendReaction',
+          parameters: _ist.testObjectToJson({
+            'code': code,
+            'token': token,
+            'emoji': emoji,
+          }),
+          serializationManager: _serializationManager,
+        );
+        var _localReturnValue =
+            await (_localCallContext.method.call(
+                  _localUniqueSession,
+                  _localCallContext.arguments,
+                )
+                as _ida.Future<void>);
+        return _localReturnValue;
+      } finally {
+        await _localUniqueSession.close();
+      }
+    });
+  }
+
+  _ida.Future<void> spotlightTile(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String hostToken,
+    int? tileIndex,
+  ) async {
+    return _ist.callAwaitableFunctionAndHandleExceptions(() async {
+      var _localUniqueSession =
+          (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+            endpoint: 'room',
+            method: 'spotlightTile',
+          );
+      try {
+        var _localCallContext = await _endpointDispatch.getMethodCallContext(
+          createSessionCallback: (_) => _localUniqueSession,
+          endpointPath: 'room',
+          methodName: 'spotlightTile',
+          parameters: _ist.testObjectToJson({
+            'code': code,
+            'hostToken': hostToken,
+            'tileIndex': tileIndex,
+          }),
+          serializationManager: _serializationManager,
+        );
+        var _localReturnValue =
+            await (_localCallContext.method.call(
+                  _localUniqueSession,
+                  _localCallContext.arguments,
+                )
+                as _ida.Future<void>);
+        return _localReturnValue;
+      } finally {
+        await _localUniqueSession.close();
+      }
+    });
+  }
+
+  _ida.Stream<_iu5gxa82.RevealEvent> watchReveal(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String token,
+  ) {
+    var _localTestStreamManager =
+        _ist.TestStreamManager<_iu5gxa82.RevealEvent>();
+    _ist.callStreamFunctionAndHandleExceptions(
+      () async {
+        var _localUniqueSession =
+            (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+              endpoint: 'room',
+              method: 'watchReveal',
+            );
+        var _localCallContext = await _endpointDispatch
+            .getMethodStreamCallContext(
+              createSessionCallback: (_) => _localUniqueSession,
+              endpointPath: 'room',
+              methodName: 'watchReveal',
               arguments: {
                 'code': code,
                 'token': token,

@@ -50,10 +50,34 @@ void main() {
   });
 
   group('GamePictures helpers', () {
-    test('defines 3 pictures matching server keys', () {
+    test('defines 5 pictures ordered Easy first, matching server keys', () {
       expect(
         GamePictures.all.map((p) => p.key).toList(),
-        ['sunset_lighthouse', 'cozy_island', 'space_rocket'],
+        [
+          'big_rainbow',
+          'friendly_fish',
+          'sunset_lighthouse',
+          'cozy_island',
+          'space_rocket',
+        ],
+      );
+      expect(
+        GamePictures.all.map((p) => p.difficulty).toList(),
+        [
+          PictureDifficulty.easy,
+          PictureDifficulty.easy,
+          PictureDifficulty.detailed,
+          PictureDifficulty.detailed,
+          PictureDifficulty.detailed,
+        ],
+      );
+      expect(
+        GamePictures.byKey('big_rainbow')?.assetPath,
+        contains('big_rainbow.png'),
+      );
+      expect(
+        GamePictures.byKey('friendly_fish')?.assetPath,
+        contains('friendly_fish.png'),
       );
       expect(
         GamePictures.byKey('cozy_island')?.assetPath,

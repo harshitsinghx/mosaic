@@ -24,6 +24,7 @@ import 'package:mosaic_client/src/protocol/room/player_assignment.dart'
     as _iiuu9mw7;
 import 'package:mosaic_client/src/protocol/room/public_stroke.dart'
     as _ianc6brx;
+import 'package:mosaic_client/src/protocol/room/reveal_event.dart' as _ih9mlg5s;
 import 'package:mosaic_client/src/protocol/room/room_snapshot.dart'
     as _ilbmxmz7;
 import 'package:mosaic_client/src/protocol/room/stroke_input.dart' as _i8bntmxb;
@@ -605,6 +606,61 @@ class EndpointRoom extends _isc.EndpointRef {
       >(
         'room',
         'watchDrawing',
+        {
+          'code': code,
+          'token': token,
+        },
+        {},
+      );
+
+  /// Sends one ephemeral live emoji reaction on the Reveal screen.
+  ///
+  /// Verifies the caller's token (host, player, or spectator), confirms the
+  /// room has ended, enforces the strict 7-emoji allowlist, and rate-limits
+  /// each person to ~2 reactions per second. Never writes to PostgreSQL.
+  _ida.Future<void> sendReaction(
+    String code,
+    String token,
+    String emoji,
+  ) => caller.callServerEndpoint<void>(
+    'room',
+    'sendReaction',
+    {
+      'code': code,
+      'token': token,
+      'emoji': emoji,
+    },
+  );
+
+  /// Sets (or clears with `null`) the host's spotlighted tile on the Reveal
+  /// screen, broadcasting to every player and spectator in the room.
+  _ida.Future<void> spotlightTile(
+    String code,
+    String hostToken,
+    int? tileIndex,
+  ) => caller.callServerEndpoint<void>(
+    'room',
+    'spotlightTile',
+    {
+      'code': code,
+      'hostToken': hostToken,
+      'tileIndex': tileIndex,
+    },
+  );
+
+  /// Streams Reveal-only state: first a `snapshot` with token-free artist names
+  /// and the host's currently highlighted tile, then live emoji `reaction`
+  /// and host `spotlight` events without missing events.
+  _ida.Stream<_ih9mlg5s.RevealEvent> watchReveal(
+    String code,
+    String token,
+  ) =>
+      caller.callStreamingServerEndpoint<
+        _ida.Stream<_ih9mlg5s.RevealEvent>,
+        _ih9mlg5s.RevealEvent
+      >(
+        'room',
+        'watchReveal',
         {
           'code': code,
           'token': token,

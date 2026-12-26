@@ -220,6 +220,32 @@ void main() {
     });
 
     group('when starting a room', () {
+      test('then accepts both new easy image keys', () async {
+        expect(
+          RoomImages.allowedKeys,
+          [
+            'big_rainbow',
+            'friendly_fish',
+            'sunset_lighthouse',
+            'cozy_island',
+            'space_rocket',
+          ],
+        );
+
+        for (final key in const ['big_rainbow', 'friendly_fish']) {
+          final created = await createWithPlayers(2);
+          final started = await endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            key,
+            60,
+          );
+          expect(started.state, RoomState.live);
+          expect(started.imageKey, key);
+        }
+      });
+
       test('then rejects a wrong host token', () async {
         final created = await createWithPlayers(2);
 
