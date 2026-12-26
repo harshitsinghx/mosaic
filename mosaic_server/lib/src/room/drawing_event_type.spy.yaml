@@ -2,3 +2,4 @@ enum: DrawingEventType
 values:
   - stroke
   - tileCleared
+  - gestureUndone

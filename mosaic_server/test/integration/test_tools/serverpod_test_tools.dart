@@ -1022,7 +1022,7 @@ class _RoomEndpoint {
     return _localTestStreamManager.outputStreamController.stream;
   }
 
-  _ida.Future<_i8z01iq3.PublicStroke> addStroke(
+  _ida.Future<_i8z01iq3.PublicStroke?> addStroke(
     _ist.TestSessionBuilder sessionBuilder,
     String code,
     String playerToken,
@@ -1051,7 +1051,44 @@ class _RoomEndpoint {
                   _localUniqueSession,
                   _localCallContext.arguments,
                 )
-                as _ida.Future<_i8z01iq3.PublicStroke>);
+                as _ida.Future<_i8z01iq3.PublicStroke?>);
+        return _localReturnValue;
+      } finally {
+        await _localUniqueSession.close();
+      }
+    });
+  }
+
+  _ida.Future<bool> undoGesture(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String playerToken,
+    String gestureId,
+  ) async {
+    return _ist.callAwaitableFunctionAndHandleExceptions(() async {
+      var _localUniqueSession =
+          (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+            endpoint: 'room',
+            method: 'undoGesture',
+          );
+      try {
+        var _localCallContext = await _endpointDispatch.getMethodCallContext(
+          createSessionCallback: (_) => _localUniqueSession,
+          endpointPath: 'room',
+          methodName: 'undoGesture',
+          parameters: _ist.testObjectToJson({
+            'code': code,
+            'playerToken': playerToken,
+            'gestureId': gestureId,
+          }),
+          serializationManager: _serializationManager,
+        );
+        var _localReturnValue =
+            await (_localCallContext.method.call(
+                  _localUniqueSession,
+                  _localCallContext.arguments,
+                )
+                as _ida.Future<bool>);
         return _localReturnValue;
       } finally {
         await _localUniqueSession.close();

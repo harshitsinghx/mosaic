@@ -826,7 +826,10 @@ class RoomEndpoint extends Endpoint {
 
   /// Validates and persists a drawing stroke for the verified player's own
   /// tile, enforcing the `endsAt + 1s` timer limit and ignoring duplicates.
-  Future<PublicStroke> addStroke(
+  ///
+  /// Returns `null` if the stroke's `gestureId` has already been undone (so
+  /// in-flight segments never reappear after an undo).
+  Future<PublicStroke?> addStroke(
     Session session,
     String code,
     String playerToken,
@@ -910,60 +913,238 @@ class RoomEndpoint extends Endpoint {
       );
     }
 
+    final gestureId = stroke.gestureId.trim();
     final strokeId = stroke.clientStrokeId.trim();
-    final existing = await Stroke.db.findFirstRow(
-      session,
-      where: (t) =>
-          t.roomId.equals(room.id!) &
-          t.participantId.equals(participant.id!) &
-          t.clientStrokeId.equals(strokeId),
-    );
-    if (existing != null) {
-      return _toPublicStroke(existing);
-    }
-
     final normalizedColor = StrokeRules.normalizeColor(stroke.color);
 
-    Stroke inserted;
-    try {
-      inserted = await Stroke.db.insertRow(
+    PublicStroke? savedStroke;
+    var shouldBroadcast = false;
+
+    await session.db.transaction((tx) async {
+      // Lock the room row so undoGesture and addStroke serialize cleanly.
+      final lockedRoom = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.id.equals(room.id!),
+        lockMode: LockMode.forUpdate,
+        transaction: tx,
+      );
+      if (lockedRoom == null || lockedRoom.state == RoomState.ended) {
+        throw RoomException(
+          code: RoomErrorCode.roomEnded,
+          message: 'This game has already ended.',
+        );
+      }
+
+      final alreadyUndone = await UndoneGesture.db.findFirstRow(
+        session,
+        where: (t) =>
+            t.roomId.equals(room.id!) &
+            t.participantId.equals(participant.id!) &
+            t.gestureId.equals(gestureId),
+        transaction: tx,
+      );
+      if (alreadyUndone != null) {
+        // Ignore late in-flight segment belonging to an undone gesture.
+        return;
+      }
+
+      final existing = await Stroke.db.findFirstRow(
+        session,
+        where: (t) =>
+            t.roomId.equals(room.id!) &
+            t.participantId.equals(participant.id!) &
+            t.clientStrokeId.equals(strokeId),
+        transaction: tx,
+      );
+      if (existing != null) {
+        savedStroke = _toPublicStroke(existing);
+        return;
+      }
+
+      final inserted = await Stroke.db.insertRow(
         session,
         Stroke(
           roomId: room.id!,
           participantId: participant.id!,
           tileIndex: tileIndex,
+          gestureId: gestureId,
           clientStrokeId: strokeId,
           color: normalizedColor,
           width: stroke.width,
           points: stroke.points,
           createdAt: now,
         ),
+        transaction: tx,
       );
-    } on DatabaseQueryException catch (e) {
-      if (e.code == '23505') {
-        final duplicate = await Stroke.db.findFirstRow(
-          session,
-          where: (t) =>
-              t.roomId.equals(room.id!) &
-              t.participantId.equals(participant.id!) &
-              t.clientStrokeId.equals(strokeId),
-        );
-        if (duplicate != null) {
-          return _toPublicStroke(duplicate);
-        }
-      }
-      rethrow;
+      savedStroke = _toPublicStroke(inserted);
+      shouldBroadcast = true;
+    });
+
+    if (shouldBroadcast && savedStroke != null) {
+      await session.messages.postMessage(
+        StrokeRules.drawChannel(normalizedCode),
+        DrawingEvent(
+          type: DrawingEventType.stroke,
+          stroke: savedStroke,
+        ),
+      );
+    }
+    return savedStroke;
+  }
+
+  /// Verifies [playerToken], records an idempotent tombstone for [gestureId],
+  /// deletes all segments of that gesture belonging to the caller, and
+  /// broadcasts `gestureUndone` live.
+  ///
+  /// Repeated or retried calls with the same [gestureId] are safe no-ops and
+  /// will never undo a second gesture.
+  Future<bool> undoGesture(
+    Session session,
+    String code,
+    String playerToken,
+    String gestureId,
+  ) async {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
     }
 
-    final publicStroke = _toPublicStroke(inserted);
-    await session.messages.postMessage(
-      StrokeRules.drawChannel(normalizedCode),
-      DrawingEvent(
-        type: DrawingEventType.stroke,
-        stroke: publicStroke,
-      ),
+    final cleanedToken = playerToken.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Player session is invalid.',
+      );
+    }
+
+    final cleanedGestureId = gestureId.trim();
+    if (!StrokeRules.isValidGestureId(cleanedGestureId)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidStroke,
+        message: 'Invalid gesture identifier.',
+      );
+    }
+
+    final room = await Room.db.findFirstRow(
+      session,
+      where: (t) => t.joinCode.equals(normalizedCode),
     );
-    return publicStroke;
+    if (room == null) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotFound,
+        message: 'Room "$normalizedCode" was not found.',
+      );
+    }
+
+    if (room.state == RoomState.waiting) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotWaiting,
+        message: 'The game has not started yet.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    if (room.state == RoomState.ended) {
+      throw RoomException(
+        code: RoomErrorCode.roomEnded,
+        message: 'This game has already ended.',
+      );
+    }
+    if (_isExpired(room, now)) {
+      await _autoFinishIfExpired(session, room);
+      throw RoomException(
+        code: RoomErrorCode.timeUp,
+        message: "Time's up! Drawing is locked.",
+      );
+    }
+
+    final participant = await Participant.db.findFirstRow(
+      session,
+      where: (t) => t.roomId.equals(room.id!) & t.token.equals(cleanedToken),
+    );
+    if (participant == null ||
+        !RoomUtils.constantTimeEquals(participant.token, cleanedToken)) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Player session is invalid.',
+      );
+    }
+
+    final tileIndex = participant.tileIndex;
+    if (tileIndex == null) {
+      throw RoomException(
+        code: RoomErrorCode.spectatorCannotDraw,
+        message: 'Spectators cannot undo strokes.',
+      );
+    }
+
+    var newlyUndone = false;
+    var removedCount = 0;
+
+    await session.db.transaction((tx) async {
+      final lockedRoom = await Room.db.findFirstRow(
+        session,
+        where: (t) => t.id.equals(room.id!),
+        lockMode: LockMode.forUpdate,
+        transaction: tx,
+      );
+      if (lockedRoom == null || lockedRoom.state == RoomState.ended) {
+        throw RoomException(
+          code: RoomErrorCode.roomEnded,
+          message: 'This game has already ended.',
+        );
+      }
+
+      final existingTombstone = await UndoneGesture.db.findFirstRow(
+        session,
+        where: (t) =>
+            t.roomId.equals(room.id!) &
+            t.participantId.equals(participant.id!) &
+            t.gestureId.equals(cleanedGestureId),
+        transaction: tx,
+      );
+      if (existingTombstone != null) {
+        return;
+      }
+
+      await UndoneGesture.db.insertRow(
+        session,
+        UndoneGesture(
+          roomId: room.id!,
+          participantId: participant.id!,
+          gestureId: cleanedGestureId,
+          undoneAt: now,
+        ),
+        transaction: tx,
+      );
+
+      final deleted = await Stroke.db.deleteWhere(
+        session,
+        where: (t) =>
+            t.roomId.equals(room.id!) &
+            t.participantId.equals(participant.id!) &
+            t.gestureId.equals(cleanedGestureId),
+        transaction: tx,
+      );
+      removedCount = deleted.length;
+      newlyUndone = true;
+    });
+
+    if (newlyUndone) {
+      await session.messages.postMessage(
+        StrokeRules.drawChannel(normalizedCode),
+        DrawingEvent(
+          type: DrawingEventType.gestureUndone,
+          undoneTileIndex: tileIndex,
+          undoneGestureId: cleanedGestureId,
+        ),
+      );
+    }
+
+    return removedCount > 0;
   }
 
   /// Streams saved strokes first and then live `DrawingEvent`s (`stroke` and
@@ -1080,6 +1261,14 @@ class RoomEndpoint extends Endpoint {
             continue;
           }
           yield incoming;
+        } else if (incoming.type == DrawingEventType.gestureUndone) {
+          final undoneTileIndex = incoming.undoneTileIndex;
+          final undoneGestureId = incoming.undoneGestureId;
+          if (undoneTileIndex == null || undoneGestureId == null) continue;
+          if (allowedTileIndex != null && undoneTileIndex != allowedTileIndex) {
+            continue;
+          }
+          yield incoming;
         }
       }
     } finally {
@@ -1161,6 +1350,7 @@ class RoomEndpoint extends Endpoint {
   static PublicStroke _toPublicStroke(Stroke stroke) => PublicStroke(
     id: stroke.id!,
     tileIndex: stroke.tileIndex,
+    gestureId: stroke.gestureId,
     clientStrokeId: stroke.clientStrokeId,
     color: stroke.color,
     width: stroke.width,

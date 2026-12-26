@@ -18,9 +18,9 @@ import 'home_screen.dart';
 import 'reveal_screen.dart';
 
 /// Displays either a player's interactive live drawing canvas (with faint tile
-/// guide toggle, 8 colours, 3 brush sizes, eraser, and server-synced timer) or
-/// a friendly spectator message. Transitions automatically to [RevealScreen]
-/// when the game ends.
+/// guide toggle, Undo, 8 colours, 3 brush sizes, eraser, and server-synced
+/// timer) or a friendly spectator message. Transitions automatically to
+/// [RevealScreen] when the game ends.
 class PlayerTileScreen extends ConsumerStatefulWidget {
   final String joinCode;
   final String playerToken;
@@ -56,7 +56,8 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   bool _showGuide = true;
 
   bool _isDrawing = false;
-  String _strokePrefix = '';
+  bool _isUndoing = false;
+  String _activeGestureId = '';
   int _strokeCounter = 0;
   int _segmentIndex = 0;
   List<StrokePoint> _activePoints = [];
@@ -64,6 +65,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
 
   int _lastClearVersion = 0;
   final List<RenderStroke> _pendingStrokes = [];
+  final Set<String> _localUndoneGestures = {};
   Future<void> _sendChain = Future<void>.value();
   String? _sendError;
 
@@ -183,8 +185,9 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       size: size,
     );
     _strokeCounter++;
-    _strokePrefix =
-        '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-$_strokeCounter';
+    // One gestureId shared by every ~100ms segment until finger/mouse lifts.
+    _activeGestureId =
+        'g-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-$_strokeCounter';
     _segmentIndex = 0;
 
     setState(() {
@@ -234,15 +237,17 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     setState(() {
       _isDrawing = false;
       _activePoints = [];
+      _activeGestureId = '';
     });
   }
 
   void _flushActiveSegment({required bool isFinal}) {
-    if (_activePoints.isEmpty) return;
+    if (_activePoints.isEmpty || _activeGestureId.isEmpty) return;
     if (!isFinal && _activePoints.length < 2) return;
 
     final batchPoints = List<StrokePoint>.from(_activePoints);
-    final clientStrokeId = '${_strokePrefix}_${_segmentIndex++}';
+    final gestureId = _activeGestureId;
+    final clientStrokeId = '${gestureId}_${_segmentIndex++}';
     final color = _activeColorToken;
     final width = _selectedWidth;
     final tileIndex = _assignment?.tileIndex;
@@ -251,6 +256,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     final pendingKey = '$tileIndex:$clientStrokeId';
     final renderStroke = RenderStroke(
       key: pendingKey,
+      gestureId: gestureId,
       color: color,
       width: width,
       points: batchPoints,
@@ -262,6 +268,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     });
 
     final input = StrokeInput(
+      gestureId: gestureId,
       clientStrokeId: clientStrokeId,
       color: color,
       width: width,
@@ -272,13 +279,23 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   }
 
   Future<void> _sendSegment(StrokeInput input, String pendingKey) async {
+    if (_localUndoneGestures.contains(input.gestureId)) {
+      if (!mounted) return;
+      setState(() {
+        _pendingStrokes.removeWhere((s) => s.key == pendingKey);
+      });
+      return;
+    }
+
     try {
       final saved = await ref
           .read(serverClientProvider)
           .room
           .addStroke(widget.joinCode, widget.playerToken, input);
       if (!mounted) return;
-      ref.read(drawingProvider(_drawingKey).notifier).recordStroke(saved);
+      if (saved != null && !_localUndoneGestures.contains(saved.gestureId)) {
+        ref.read(drawingProvider(_drawingKey).notifier).recordStroke(saved);
+      }
       setState(() {
         _pendingStrokes.removeWhere((s) => s.key == pendingKey);
       });
@@ -307,6 +324,63 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     }
   }
 
+  String? _latestGestureId(int tileIndex, DrawingState? drawing) {
+    for (var i = _pendingStrokes.length - 1; i >= 0; i--) {
+      final gid = _pendingStrokes[i].gestureId;
+      if (!_localUndoneGestures.contains(gid)) {
+        return gid;
+      }
+    }
+    return drawing?.lastGestureIdForTile(tileIndex);
+  }
+
+  Future<void> _undoLastGesture() async {
+    final tileIndex = _assignment?.tileIndex;
+    if (tileIndex == null || _timeLocked || _isUndoing) return;
+
+    final drawing = ref.read(drawingProvider(_drawingKey));
+    final targetGestureId = _latestGestureId(tileIndex, drawing);
+    if (targetGestureId == null) return;
+
+    // Immediately hide all segments of this gesture locally and suppress any
+    // in-flight segments so they can never reappear.
+    setState(() {
+      _isUndoing = true;
+      _sendError = null;
+      _localUndoneGestures.add(targetGestureId);
+      _pendingStrokes.removeWhere((s) => s.gestureId == targetGestureId);
+    });
+    ref
+        .read(drawingProvider(_drawingKey).notifier)
+        .undoGesture(tileIndex, targetGestureId);
+
+    try {
+      await ref
+          .read(serverClientProvider)
+          .room
+          .undoGesture(widget.joinCode, widget.playerToken, targetGestureId);
+    } on RoomException catch (error) {
+      if (!mounted) return;
+      if (error.code == RoomErrorCode.unauthorized) {
+        await _handleRemovedOrInvalid(error.message);
+        return;
+      }
+      if (error.code == RoomErrorCode.timeUp ||
+          error.code == RoomErrorCode.roomEnded) {
+        setState(() => _timeLocked = true);
+        return;
+      }
+      setState(() => _sendError = error.message);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _sendError = friendlyRoomError(error));
+    } finally {
+      if (mounted) {
+        setState(() => _isUndoing = false);
+      }
+    }
+  }
+
   Future<void> _leaveRoom() async {
     await SessionStorage.clear();
     if (!mounted) return;
@@ -327,7 +401,6 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
 
     final drawing = canDraw ? ref.watch(drawingProvider(_drawingKey)) : null;
 
-    // React to game ending (reveal) and player removal.
     ref.listen<LobbyState>(lobbyProvider(widget.joinCode), (prev, next) {
       final snap = next.snapshot;
       if (snap == null) return;
@@ -580,23 +653,32 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
     final picture = GamePictures.byKey(assignment.imageKey);
 
     final confirmed = (drawing?.strokesForTile(tileIndex) ?? const [])
+        .where((s) => !_localUndoneGestures.contains(s.gestureId))
         .map(RenderStroke.fromPublic)
         .toList();
     final confirmedKeys = confirmed.map((s) => s.key).toSet();
     final combinedStrokes = <RenderStroke>[
       ...confirmed,
       for (final pending in _pendingStrokes)
-        if (!confirmedKeys.contains(pending.key)) pending,
+        if (!confirmedKeys.contains(pending.key) &&
+            !_localUndoneGestures.contains(pending.gestureId))
+          pending,
     ];
 
     final activeStroke = _isDrawing && _activePoints.isNotEmpty
         ? RenderStroke(
             key: 'active',
+            gestureId: _activeGestureId,
             color: _activeColorToken,
             width: _selectedWidth,
             points: _activePoints,
           )
         : null;
+
+    final canUndo =
+        !_timeLocked &&
+        !_isUndoing &&
+        _latestGestureId(tileIndex, drawing) != null;
 
     return TileCard(
       shadowOffset: const Offset(6, 6),
@@ -711,27 +793,42 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              _ToolbarPill(
-                icon: _showGuide
-                    ? Icons.visibility_rounded
-                    : Icons.visibility_off_rounded,
-                label: _showGuide ? 'Hide Guide' : 'Show Guide',
-                selected: _showGuide,
-                selectedColor: MosaicColors.marigoldSoft,
-                onTap: () => setState(() => _showGuide = !_showGuide),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  for (final brush in DrawingPalette.brushSizes) ...[
+                  _ToolbarPill(
+                    icon: _showGuide
+                        ? Icons.visibility_rounded
+                        : Icons.visibility_off_rounded,
+                    label: _showGuide ? 'Hide Guide' : 'Show Guide',
+                    selected: _showGuide,
+                    selectedColor: MosaicColors.marigoldSoft,
+                    onTap: () => setState(() => _showGuide = !_showGuide),
+                  ),
+                  _ToolbarPill(
+                    icon: Icons.undo_rounded,
+                    label: 'Undo',
+                    selected: false,
+                    selectedColor: MosaicColors.surface,
+                    enabled: canUndo,
+                    onTap: _undoLastGesture,
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final brush in DrawingPalette.brushSizes)
                     _BrushSizeButton(
                       widthFraction: brush.width,
                       label: brush.label,
                       selected: (_selectedWidth - brush.width).abs() < 0.001,
                       onTap: () => setState(() => _selectedWidth = brush.width),
                     ),
-                    const SizedBox(width: 6),
-                  ],
                   _ToolbarPill(
                     icon: Icons.auto_fix_high_rounded,
                     label: 'Eraser',
@@ -770,6 +867,7 @@ class _ToolbarPill extends StatelessWidget {
   final String label;
   final bool selected;
   final Color selectedColor;
+  final bool enabled;
   final VoidCallback onTap;
 
   const _ToolbarPill({
@@ -777,25 +875,34 @@ class _ToolbarPill extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.selectedColor,
+    this.enabled = true,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final fg = enabled ? MosaicColors.ink : MosaicColors.inkMuted;
+    final bg = !enabled
+        ? MosaicColors.canvasDeep
+        : selected
+        ? selectedColor
+        : MosaicColors.surface;
+    final borderColor = enabled ? MosaicColors.ink : MosaicColors.inkMuted;
+
     return GestureDetector(
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
           decoration: BoxDecoration(
-            color: selected ? selectedColor : MosaicColors.surface,
+            color: bg,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: MosaicColors.ink,
-              width: selected ? 2.2 : 1.6,
+              color: borderColor,
+              width: selected && enabled ? 2.2 : 1.6,
             ),
-            boxShadow: selected
+            boxShadow: selected && enabled
                 ? const [
                     BoxShadow(
                       color: MosaicColors.ink,
@@ -808,12 +915,12 @@ class _ToolbarPill extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 16, color: MosaicColors.ink),
+              Icon(icon, size: 16, color: fg),
               const SizedBox(width: 5),
               Text(
                 label,
-                style: const TextStyle(
-                  color: MosaicColors.ink,
+                style: TextStyle(
+                  color: fg,
                   fontWeight: FontWeight.w800,
                   fontSize: 12,
                 ),

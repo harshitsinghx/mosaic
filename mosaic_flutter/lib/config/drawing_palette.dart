@@ -24,13 +24,18 @@ abstract final class DrawingPalette {
     (width: 0.052, label: 'Bold'),
   ];
 
-  /// Converts a server colour token (`#RRGGBB` or `eraser`) into a [Color].
+  /// Returns true when [token] represents an eraser stroke.
+  static bool isEraser(String token) =>
+      token.trim().toLowerCase() == eraserToken;
+
+  /// Converts a server colour token (`#RRGGBB`) into an opaque [Color].
   ///
-  /// The eraser paints opaque white over the white tile canvas for consistent
-  /// rendering across all Flutter platforms and web renderers.
+  /// For eraser strokes, callers should use [isEraser] and paint with
+  /// `BlendMode.clear` on an isolated layer so the guide underneath stays
+  /// visible.
   static Color colorForToken(String token) {
     final normalized = token.trim();
-    if (normalized.toLowerCase() == eraserToken) return Colors.white;
+    if (isEraser(normalized)) return Colors.transparent;
     final cleanHex = normalized.replaceFirst('#', '');
     if (cleanHex.length == 6) {
       final value = int.tryParse('FF$cleanHex', radix: 16);

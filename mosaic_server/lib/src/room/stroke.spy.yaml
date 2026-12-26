@@ -5,6 +5,7 @@ fields:
   roomId: int, relation(parent=room, onDelete=Cascade)
   participantId: int, relation(parent=participant, onDelete=Cascade)
   tileIndex: int
+  gestureId: String, default='legacy'
   clientStrokeId: String
   color: String
   width: double
@@ -13,6 +14,8 @@ fields:
 indexes:
   stroke_room_tile_id_idx:
     fields: roomId, tileIndex, id
+  stroke_room_participant_gesture_idx:
+    fields: roomId, participantId, gestureId
   stroke_room_participant_client_id_idx:
     fields: roomId, participantId, clientStrokeId
     unique: true

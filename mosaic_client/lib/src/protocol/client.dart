@@ -528,17 +528,40 @@ class EndpointRoom extends _isc.EndpointRef {
 
   /// Validates and persists a drawing stroke for the verified player's own
   /// tile, enforcing the `endsAt + 1s` timer limit and ignoring duplicates.
-  _ida.Future<_ianc6brx.PublicStroke> addStroke(
+  ///
+  /// Returns `null` if the stroke's `gestureId` has already been undone (so
+  /// in-flight segments never reappear after an undo).
+  _ida.Future<_ianc6brx.PublicStroke?> addStroke(
     String code,
     String playerToken,
     _i8bntmxb.StrokeInput stroke,
-  ) => caller.callServerEndpoint<_ianc6brx.PublicStroke>(
+  ) => caller.callServerEndpoint<_ianc6brx.PublicStroke?>(
     'room',
     'addStroke',
     {
       'code': code,
       'playerToken': playerToken,
       'stroke': stroke,
+    },
+  );
+
+  /// Verifies [playerToken], records an idempotent tombstone for [gestureId],
+  /// deletes all segments of that gesture belonging to the caller, and
+  /// broadcasts `gestureUndone` live.
+  ///
+  /// Repeated or retried calls with the same [gestureId] are safe no-ops and
+  /// will never undo a second gesture.
+  _ida.Future<bool> undoGesture(
+    String code,
+    String playerToken,
+    String gestureId,
+  ) => caller.callServerEndpoint<bool>(
+    'room',
+    'undoGesture',
+    {
+      'code': code,
+      'playerToken': playerToken,
+      'gestureId': gestureId,
     },
   );
 

@@ -34,8 +34,9 @@ abstract final class StrokeRules {
 
   static const int maxPointsPerStroke = 250;
   static const int maxClientStrokeIdLength = 64;
+  static const int maxGestureIdLength = 64;
 
-  static final RegExp _clientIdPattern = RegExp(r'^[A-Za-z0-9._:-]+$');
+  static final RegExp _idPattern = RegExp(r'^[A-Za-z0-9._:-]+$');
 
   /// Normalizes a stroke color token (`eraser` stays lowercase, hex uppercase).
   static String normalizeColor(String raw) {
@@ -44,13 +45,25 @@ abstract final class StrokeRules {
     return trimmed.toUpperCase();
   }
 
+  /// Validates a `gestureId` (non-empty, ≤64 chars, safe ASCII characters).
+  static bool isValidGestureId(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isNotEmpty &&
+        trimmed.length <= maxGestureIdLength &&
+        _idPattern.hasMatch(trimmed);
+  }
+
   /// Validates [input] and returns a clean error message, or `null` if valid.
   static String? validate(StrokeInput input) {
+    if (!isValidGestureId(input.gestureId)) {
+      return 'Invalid gesture identifier.';
+    }
+
     final strokeId = input.clientStrokeId.trim();
     if (strokeId.isEmpty || strokeId.length > maxClientStrokeIdLength) {
       return 'Invalid stroke identifier.';
     }
-    if (!_clientIdPattern.hasMatch(strokeId)) {
+    if (!_idPattern.hasMatch(strokeId)) {
       return 'Stroke identifier contains unsupported characters.';
     }
 

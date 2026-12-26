@@ -622,6 +622,37 @@ class Endpoints extends _is.EndpointDispatch {
                     params['stroke'],
                   ),
         ),
+        'undoGesture': _is.MethodConnector(
+          name: 'undoGesture',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'playerToken': _is.ParameterDescription(
+              name: 'playerToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'gestureId': _is.ParameterDescription(
+              name: 'gestureId',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+              ) async =>
+                  (endpoints['room'] as _i2wguerc.RoomEndpoint).undoGesture(
+                    session,
+                    params['code'],
+                    params['playerToken'],
+                    params['gestureId'],
+                  ),
+        ),
         'watchRoom': _is.MethodStreamConnector(
           name: 'watchRoom',
           params: {

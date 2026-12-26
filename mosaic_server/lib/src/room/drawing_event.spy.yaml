@@ -3,3 +3,5 @@ fields:
   type: DrawingEventType
   stroke: PublicStroke?
   clearedTileIndex: int?
+  undoneTileIndex: int?
+  undoneGestureId: String?

@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +11,7 @@ import 'package:mosaic/state/room_providers.dart';
 import 'package:mosaic/theme/mosaic_theme.dart';
 import 'package:mosaic/widgets/countdown_pill.dart';
 import 'package:mosaic/widgets/mosaic_surface.dart';
+import 'package:mosaic/widgets/stroke_canvas.dart';
 import 'package:mosaic_client/mosaic_client.dart';
 
 class _FakeLobbyNotifier extends LobbyNotifier {
@@ -81,6 +84,23 @@ PlayerAssignment _makeAssignment() {
   );
 }
 
+PublicStroke _makePublicStroke({
+  required int id,
+  required int tileIndex,
+  required String gestureId,
+  required String clientStrokeId,
+  String color = '#E85A46',
+}) => PublicStroke(
+  id: id,
+  tileIndex: tileIndex,
+  gestureId: gestureId,
+  clientStrokeId: clientStrokeId,
+  color: color,
+  width: 0.052,
+  points: [StrokePoint(x: 0.2, y: 0.5), StrokePoint(x: 0.8, y: 0.5)],
+  createdAt: DateTime.now().toUtc(),
+);
+
 void main() {
   testWidgets('CountdownPill mounts without LateInitializationError', (
     tester,
@@ -97,6 +117,129 @@ void main() {
     expect(find.text('1:00'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test(
+    'TileStrokePainter erases with transparent alpha so guide stays visible',
+    () async {
+      const size = ui.Size(100, 100);
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+
+      // Draw horizontal coral line across y=50, then erase right half at (70, 50).
+      final painter = TileStrokePainter(
+        strokes: [
+          RenderStroke(
+            key: '0:brush',
+            gestureId: 'g1',
+            color: '#E85A46',
+            width: 0.2,
+            points: [StrokePoint(x: 0.1, y: 0.5), StrokePoint(x: 0.9, y: 0.5)],
+          ),
+          RenderStroke(
+            key: '0:eraser',
+            gestureId: 'g2',
+            color: 'eraser',
+            width: 0.25,
+            points: [StrokePoint(x: 0.7, y: 0.5)],
+          ),
+        ],
+      );
+      painter.paint(canvas, size);
+
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(100, 100);
+      final byteData = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+
+      int alphaAt(int x, int y) => byteData.getUint8((y * 100 + x) * 4 + 3);
+
+      // Un-erased brush pixel is opaque; erased pixel is transparent (alpha 0).
+      expect(alphaAt(30, 50), 255);
+      expect(alphaAt(70, 50), 0);
+      image.dispose();
+    },
+  );
+
+  test(
+    'DrawingNotifier undoGesture removes whole gesture and ignores late segments',
+    () {
+      const key = (joinCode: 'ABC234', token: 'p1-tok');
+      final container = ProviderContainer(
+        overrides: [
+          drawingProvider(key).overrideWith(
+            () => _FakeDrawingNotifier(
+              key,
+              const DrawingState(status: LobbyStatusKind.live),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(drawingProvider(key).notifier);
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 1,
+          tileIndex: 0,
+          gestureId: 'g1',
+          clientStrokeId: 'g1_0',
+        ),
+      );
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 2,
+          tileIndex: 0,
+          gestureId: 'g2',
+          clientStrokeId: 'g2_0',
+        ),
+      );
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 3,
+          tileIndex: 0,
+          gestureId: 'g2',
+          clientStrokeId: 'g2_1',
+        ),
+      );
+
+      expect(
+        container.read(drawingProvider(key)).lastGestureIdForTile(0),
+        'g2',
+      );
+      notifier.undoGesture(0, 'g2');
+      expect(
+        container.read(drawingProvider(key)).lastGestureIdForTile(0),
+        'g1',
+      );
+      expect(
+        container
+            .read(drawingProvider(key))
+            .strokesForTile(0)
+            .map((s) => s.clientStrokeId)
+            .toList(),
+        ['g1_0'],
+      );
+
+      // Late segment for g2 arriving after undo is ignored.
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 4,
+          tileIndex: 0,
+          gestureId: 'g2',
+          clientStrokeId: 'g2_2',
+        ),
+      );
+      expect(
+        container
+            .read(drawingProvider(key))
+            .strokesForTile(0)
+            .map((s) => s.clientStrokeId)
+            .toList(),
+        ['g1_0'],
+      );
+    },
+  );
 
   for (final size in const [
     (label: 'phone', size: Size(390, 844)),
@@ -123,10 +266,9 @@ void main() {
                 ),
               ),
             ),
-            drawingProvider((
-              joinCode: 'ABC234',
-              token: 'host-tok',
-            )).overrideWith(
+            drawingProvider(
+              (joinCode: 'ABC234', token: 'host-tok'),
+            ).overrideWith(
               () => _FakeDrawingNotifier(
                 (joinCode: 'ABC234', token: 'host-tok'),
                 const DrawingState(status: LobbyStatusKind.live),
@@ -151,50 +293,54 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('PlayerTileScreen renders on ${size.label} without errors', (
-      tester,
-    ) async {
-      tester.view.physicalSize = size.size;
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
+    testWidgets(
+      'PlayerTileScreen renders Undo button on ${size.label} without errors',
+      (tester) async {
+        tester.view.physicalSize = size.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
 
-      final snapshot = _makeSnapshot(rows: 2, cols: 2, playerCount: 2);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            lobbyProvider('ABC234').overrideWith(
-              () => _FakeLobbyNotifier(
-                'ABC234',
-                LobbyState(
-                  joinCode: 'ABC234',
-                  status: LobbyStatusKind.live,
-                  snapshot: snapshot,
+        final snapshot = _makeSnapshot(rows: 2, cols: 2, playerCount: 2);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              lobbyProvider('ABC234').overrideWith(
+                () => _FakeLobbyNotifier(
+                  'ABC234',
+                  LobbyState(
+                    joinCode: 'ABC234',
+                    status: LobbyStatusKind.live,
+                    snapshot: snapshot,
+                  ),
                 ),
               ),
-            ),
-            drawingProvider((joinCode: 'ABC234', token: 'p1-tok')).overrideWith(
-              () => _FakeDrawingNotifier(
+              drawingProvider(
                 (joinCode: 'ABC234', token: 'p1-tok'),
-                const DrawingState(status: LobbyStatusKind.live),
+              ).overrideWith(
+                () => _FakeDrawingNotifier(
+                  (joinCode: 'ABC234', token: 'p1-tok'),
+                  const DrawingState(status: LobbyStatusKind.live),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildMosaicTheme(),
+              home: PlayerTileScreen(
+                joinCode: 'ABC234',
+                playerToken: 'p1-tok',
+                nickname: 'Alice',
+                initialAssignment: _makeAssignment(),
               ),
             ),
-          ],
-          child: MaterialApp(
-            theme: buildMosaicTheme(),
-            home: PlayerTileScreen(
-              joinCode: 'ABC234',
-              playerToken: 'p1-tok',
-              nickname: 'Alice',
-              initialAssignment: _makeAssignment(),
-            ),
           ),
-        ),
-      );
-      await tester.pump();
-      expect(find.text('Alice'), findsOneWidget);
-      expect(find.text('ROW 1 • COL 1'), findsOneWidget);
-      expect(find.text('Hide Guide'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        );
+        await tester.pump();
+        expect(find.text('Alice'), findsOneWidget);
+        expect(find.text('ROW 1 • COL 1'), findsOneWidget);
+        expect(find.text('Hide Guide'), findsOneWidget);
+        expect(find.text('Undo'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 }

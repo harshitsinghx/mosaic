@@ -21,12 +21,16 @@ abstract class DrawingEvent
     required this.type,
     this.stroke,
     this.clearedTileIndex,
+    this.undoneTileIndex,
+    this.undoneGestureId,
   });
 
   factory DrawingEvent({
     required _icmyyw6m.DrawingEventType type,
     _ibmqf51t.PublicStroke? stroke,
     int? clearedTileIndex,
+    int? undoneTileIndex,
+    String? undoneGestureId,
   }) = _DrawingEventImpl;
 
   factory DrawingEvent.fromJson(Map<String, dynamic> jsonSerialization) {
@@ -40,6 +44,8 @@ abstract class DrawingEvent
               jsonSerialization['stroke'],
             ),
       clearedTileIndex: jsonSerialization['clearedTileIndex'] as int?,
+      undoneTileIndex: jsonSerialization['undoneTileIndex'] as int?,
+      undoneGestureId: jsonSerialization['undoneGestureId'] as String?,
     );
   }
 
@@ -49,6 +55,10 @@ abstract class DrawingEvent
 
   int? clearedTileIndex;
 
+  int? undoneTileIndex;
+
+  String? undoneGestureId;
+
   /// Returns a shallow copy of this [DrawingEvent]
   /// with some or all fields replaced by the given arguments.
   @_is.useResult
@@ -56,6 +66,8 @@ abstract class DrawingEvent
     _icmyyw6m.DrawingEventType? type,
     _ibmqf51t.PublicStroke? stroke = const _UndefinedDrawingEvent$stroke(),
     int? clearedTileIndex,
+    int? undoneTileIndex,
+    String? undoneGestureId,
   });
   @override
   Map<String, dynamic> toJson() {
@@ -64,6 +76,8 @@ abstract class DrawingEvent
       'type': type.toJson(),
       if (stroke != null) 'stroke': stroke?.toJson(),
       if (clearedTileIndex != null) 'clearedTileIndex': clearedTileIndex,
+      if (undoneTileIndex != null) 'undoneTileIndex': undoneTileIndex,
+      if (undoneGestureId != null) 'undoneGestureId': undoneGestureId,
     };
   }
 
@@ -74,6 +88,8 @@ abstract class DrawingEvent
       'type': type.toJson(),
       if (stroke != null) 'stroke': stroke?.toJsonForProtocol(),
       if (clearedTileIndex != null) 'clearedTileIndex': clearedTileIndex,
+      if (undoneTileIndex != null) 'undoneTileIndex': undoneTileIndex,
+      if (undoneGestureId != null) 'undoneGestureId': undoneGestureId,
     };
   }
 
@@ -95,10 +111,14 @@ class _DrawingEventImpl extends DrawingEvent {
     required _icmyyw6m.DrawingEventType type,
     _ibmqf51t.PublicStroke? stroke,
     int? clearedTileIndex,
+    int? undoneTileIndex,
+    String? undoneGestureId,
   }) : super._(
          type: type,
          stroke: stroke,
          clearedTileIndex: clearedTileIndex,
+         undoneTileIndex: undoneTileIndex,
+         undoneGestureId: undoneGestureId,
        );
 
   /// Returns a shallow copy of this [DrawingEvent]
@@ -109,6 +129,8 @@ class _DrawingEventImpl extends DrawingEvent {
     _icmyyw6m.DrawingEventType? type,
     _ibmqf51t.PublicStroke? stroke = const _UndefinedDrawingEvent$stroke(),
     Object? clearedTileIndex = _Undefined,
+    Object? undoneTileIndex = _Undefined,
+    Object? undoneGestureId = _Undefined,
   }) {
     return DrawingEvent(
       type: type ?? this.type,
@@ -118,6 +140,12 @@ class _DrawingEventImpl extends DrawingEvent {
       clearedTileIndex: clearedTileIndex is int?
           ? clearedTileIndex
           : this.clearedTileIndex,
+      undoneTileIndex: undoneTileIndex is int?
+          ? undoneTileIndex
+          : this.undoneTileIndex,
+      undoneGestureId: undoneGestureId is String?
+          ? undoneGestureId
+          : this.undoneGestureId,
     );
   }
 }

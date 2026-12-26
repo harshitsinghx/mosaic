@@ -5,11 +5,13 @@ import 'package:test/test.dart';
 void main() {
   group('StrokeRules', () {
     StrokeInput validInput({
-      String id = 'stroke-1_0',
+      String gestureId = 'g-1',
+      String id = 'g-1_0',
       String color = '#E85A46',
       double width = 0.026,
       List<StrokePoint>? points,
     }) => StrokeInput(
+      gestureId: gestureId,
       clientStrokeId: id,
       color: color,
       width: width,
@@ -33,7 +35,10 @@ void main() {
       }
     });
 
-    test('rejects disallowed colour, width, and bad clientStrokeId', () {
+    test('rejects invalid gestureId, colour, width, and clientStrokeId', () {
+      expect(StrokeRules.validate(validInput(gestureId: '')), isNotNull);
+      expect(StrokeRules.validate(validInput(gestureId: 'g' * 65)), isNotNull);
+      expect(StrokeRules.validate(validInput(gestureId: 'bad id!')), isNotNull);
       expect(StrokeRules.validate(validInput(color: '#00FF00')), isNotNull);
       expect(StrokeRules.validate(validInput(width: 0.5)), isNotNull);
       expect(StrokeRules.validate(validInput(width: double.nan)), isNotNull);

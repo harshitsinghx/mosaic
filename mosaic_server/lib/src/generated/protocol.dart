@@ -35,6 +35,7 @@ import 'room/room_state.dart' as _ic3gisje;
 import 'room/stroke.dart' as _ir8wjom8;
 import 'room/stroke_input.dart' as _im9w90d3;
 import 'room/stroke_point.dart' as _ia1epquo;
+import 'room/undone_gesture.dart' as _i2qd93ap;
 export 'greetings/greeting.dart';
 export 'room/created_room.dart';
 export 'room/drawing_event.dart';
@@ -53,6 +54,7 @@ export 'room/room_state.dart';
 export 'room/stroke.dart';
 export 'room/stroke_input.dart';
 export 'room/stroke_point.dart';
+export 'room/undone_gesture.dart';
 
 class Protocol extends _is.DatabaseSerializationManager
     implements _is.DatabaseProtocolDeserializationProvider {
@@ -85,6 +87,7 @@ class Protocol extends _is.DatabaseSerializationManager
           _is.getType<_ir8wjom8.Stroke>,
           _is.getType<_im9w90d3.StrokeInput>,
           _is.getType<_ia1epquo.StrokePoint>,
+          _is.getType<_i2qd93ap.UndoneGesture>,
           _is.getType<_izw8z7ou.Greeting?>,
           _is.getType<_i7v7tb8j.CreatedRoom?>,
           _is.getType<_ihnq9ypz.DrawingEvent?>,
@@ -103,6 +106,7 @@ class Protocol extends _is.DatabaseSerializationManager
           _is.getType<_ir8wjom8.Stroke?>,
           _is.getType<_im9w90d3.StrokeInput?>,
           _is.getType<_ia1epquo.StrokePoint?>,
+          _is.getType<_i2qd93ap.UndoneGesture?>,
           _is.getType<List<_ia1epquo.StrokePoint>>,
           _is.getType<List<_idab5zy1.LobbyPlayer>>,
         ],
@@ -130,6 +134,7 @@ class Protocol extends _is.DatabaseSerializationManager
           'Stroke',
           'StrokeInput',
           'StrokePoint',
+          'UndoneGesture',
         ],
       );
 
@@ -394,6 +399,13 @@ class Protocol extends _is.DatabaseSerializationManager
           dartType: 'int',
         ),
         _isp.ColumnDefinition(
+          name: 'gestureId',
+          columnType: _isp.ColumnType.text,
+          isNullable: false,
+          dartType: 'String',
+          columnDefault: '\'legacy\'',
+        ),
+        _isp.ColumnDefinition(
           name: 'clientStrokeId',
           columnType: _isp.ColumnType.text,
           isNullable: false,
@@ -470,6 +482,27 @@ class Protocol extends _is.DatabaseSerializationManager
           isPrimary: false,
         ),
         _isp.IndexDefinition(
+          indexName: 'stroke_room_participant_gesture_idx',
+          tableSpace: null,
+          elements: [
+            _isp.IndexElementDefinition(
+              type: _isp.IndexElementDefinitionType.column,
+              definition: 'roomId',
+            ),
+            _isp.IndexElementDefinition(
+              type: _isp.IndexElementDefinitionType.column,
+              definition: 'participantId',
+            ),
+            _isp.IndexElementDefinition(
+              type: _isp.IndexElementDefinitionType.column,
+              definition: 'gestureId',
+            ),
+          ],
+          type: 'btree',
+          isUnique: false,
+          isPrimary: false,
+        ),
+        _isp.IndexDefinition(
           indexName: 'stroke_room_participant_client_id_idx',
           tableSpace: null,
           elements: [
@@ -484,6 +517,92 @@ class Protocol extends _is.DatabaseSerializationManager
             _isp.IndexElementDefinition(
               type: _isp.IndexElementDefinitionType.column,
               definition: 'clientStrokeId',
+            ),
+          ],
+          type: 'btree',
+          isUnique: true,
+          isPrimary: false,
+        ),
+      ],
+      managed: true,
+    ),
+    _isp.TableDefinition(
+      name: 'undone_gesture',
+      dartName: 'UndoneGesture',
+      schema: 'public',
+      module: 'mosaic',
+      columns: [
+        _isp.ColumnDefinition(
+          name: 'id',
+          columnType: _isp.ColumnType.bigint,
+          isNullable: false,
+          dartType: 'int?',
+          columnDefault: 'serial',
+        ),
+        _isp.ColumnDefinition(
+          name: 'roomId',
+          columnType: _isp.ColumnType.bigint,
+          isNullable: false,
+          dartType: 'int',
+        ),
+        _isp.ColumnDefinition(
+          name: 'participantId',
+          columnType: _isp.ColumnType.bigint,
+          isNullable: false,
+          dartType: 'int',
+        ),
+        _isp.ColumnDefinition(
+          name: 'gestureId',
+          columnType: _isp.ColumnType.text,
+          isNullable: false,
+          dartType: 'String',
+        ),
+        _isp.ColumnDefinition(
+          name: 'undoneAt',
+          columnType: _isp.ColumnType.timestampWithoutTimeZone,
+          isNullable: false,
+          dartType: 'DateTime',
+          columnDefault: 'now',
+        ),
+      ],
+      foreignKeys: [
+        _isp.ForeignKeyDefinition(
+          constraintName: 'undone_gesture_fk_0',
+          columns: ['roomId'],
+          referenceTable: 'room',
+          referenceTableSchema: 'public',
+          referenceColumns: ['id'],
+          onUpdate: _isp.ForeignKeyAction.noAction,
+          onDelete: _isp.ForeignKeyAction.cascade,
+          matchType: null,
+        ),
+        _isp.ForeignKeyDefinition(
+          constraintName: 'undone_gesture_fk_1',
+          columns: ['participantId'],
+          referenceTable: 'participant',
+          referenceTableSchema: 'public',
+          referenceColumns: ['id'],
+          onUpdate: _isp.ForeignKeyAction.noAction,
+          onDelete: _isp.ForeignKeyAction.cascade,
+          matchType: null,
+        ),
+      ],
+      indexes: [
+        _isp.IndexDefinition(
+          indexName: 'undone_gesture_unique_idx',
+          tableSpace: null,
+          elements: [
+            _isp.IndexElementDefinition(
+              type: _isp.IndexElementDefinitionType.column,
+              definition: 'roomId',
+            ),
+            _isp.IndexElementDefinition(
+              type: _isp.IndexElementDefinitionType.column,
+              definition: 'participantId',
+            ),
+            _isp.IndexElementDefinition(
+              type: _isp.IndexElementDefinitionType.column,
+              definition: 'gestureId',
             ),
           ],
           type: 'btree',
@@ -573,6 +692,9 @@ class Protocol extends _is.DatabaseSerializationManager
     if (t == _ia1epquo.StrokePoint) {
       return _ia1epquo.StrokePoint.fromJson(data) as T;
     }
+    if (t == _i2qd93ap.UndoneGesture) {
+      return _i2qd93ap.UndoneGesture.fromJson(data) as T;
+    }
     if (t == _is.getType<_izw8z7ou.Greeting?>()) {
       return (data != null ? _izw8z7ou.Greeting.fromJson(data) : null) as T;
     }
@@ -632,6 +754,10 @@ class Protocol extends _is.DatabaseSerializationManager
     if (t == _is.getType<_ia1epquo.StrokePoint?>()) {
       return (data != null ? _ia1epquo.StrokePoint.fromJson(data) : null) as T;
     }
+    if (t == _is.getType<_i2qd93ap.UndoneGesture?>()) {
+      return (data != null ? _i2qd93ap.UndoneGesture.fromJson(data) : null)
+          as T;
+    }
     if (t == List<_ia1epquo.StrokePoint>) {
       return (data as List)
               .map((e) => deserialize<_ia1epquo.StrokePoint>(e))
@@ -677,6 +803,7 @@ class Protocol extends _is.DatabaseSerializationManager
       _ir8wjom8.Stroke => 'Stroke',
       _im9w90d3.StrokeInput => 'StrokeInput',
       _ia1epquo.StrokePoint => 'StrokePoint',
+      _i2qd93ap.UndoneGesture => 'UndoneGesture',
       _ => null,
     };
   }
@@ -727,6 +854,8 @@ class Protocol extends _is.DatabaseSerializationManager
         return 'StrokeInput';
       case _ia1epquo.StrokePoint():
         return 'StrokePoint';
+      case _i2qd93ap.UndoneGesture():
+        return 'UndoneGesture';
     }
     className = _iais.Protocol().getClassNameForObject(data);
     if (className != null) {
@@ -807,6 +936,9 @@ class Protocol extends _is.DatabaseSerializationManager
     if (dataClassName == 'StrokePoint') {
       return deserialize<_ia1epquo.StrokePoint>(data['data']);
     }
+    if (dataClassName == 'UndoneGesture') {
+      return deserialize<_i2qd93ap.UndoneGesture>(data['data']);
+    }
     if (dataClassName.startsWith('serverpod_auth_idp.')) {
       return _iais.Protocol().deserializeByClassName({
         ...data,
@@ -860,6 +992,8 @@ class Protocol extends _is.DatabaseSerializationManager
         return _iqvfhyvd.Room.t;
       case _ir8wjom8.Stroke:
         return _ir8wjom8.Stroke.t;
+      case _i2qd93ap.UndoneGesture:
+        return _i2qd93ap.UndoneGesture.t;
     }
     return null;
   }

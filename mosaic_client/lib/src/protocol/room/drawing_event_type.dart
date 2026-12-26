@@ -14,7 +14,8 @@ import 'package:serverpod_client/serverpod_client.dart' as _isc;
 
 enum DrawingEventType implements _isc.SerializableModel {
   stroke,
-  tileCleared;
+  tileCleared,
+  gestureUndone;
 
   static DrawingEventType fromJson(String name) {
     switch (name) {
@@ -22,6 +23,8 @@ enum DrawingEventType implements _isc.SerializableModel {
         return DrawingEventType.stroke;
       case 'tileCleared':
         return DrawingEventType.tileCleared;
+      case 'gestureUndone':
+        return DrawingEventType.gestureUndone;
       default:
         throw ArgumentError(
           'Value "$name" cannot be converted to "DrawingEventType"',

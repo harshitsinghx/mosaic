@@ -19,6 +19,7 @@ abstract class PublicStroke
   PublicStroke._({
     required this.id,
     required this.tileIndex,
+    required this.gestureId,
     required this.clientStrokeId,
     required this.color,
     required this.width,
@@ -29,6 +30,7 @@ abstract class PublicStroke
   factory PublicStroke({
     required int id,
     required int tileIndex,
+    required String gestureId,
     required String clientStrokeId,
     required String color,
     required double width,
@@ -40,6 +42,7 @@ abstract class PublicStroke
     return PublicStroke(
       id: jsonSerialization['id'] as int,
       tileIndex: jsonSerialization['tileIndex'] as int,
+      gestureId: jsonSerialization['gestureId'] as String,
       clientStrokeId: jsonSerialization['clientStrokeId'] as String,
       color: jsonSerialization['color'] as String,
       width: (jsonSerialization['width'] as num).toDouble(),
@@ -55,6 +58,8 @@ abstract class PublicStroke
   int id;
 
   int tileIndex;
+
+  String gestureId;
 
   String clientStrokeId;
 
@@ -72,6 +77,7 @@ abstract class PublicStroke
   PublicStroke copyWith({
     int? id,
     int? tileIndex,
+    String? gestureId,
     String? clientStrokeId,
     String? color,
     double? width,
@@ -84,6 +90,7 @@ abstract class PublicStroke
       '__className__': 'PublicStroke',
       'id': id,
       'tileIndex': tileIndex,
+      'gestureId': gestureId,
       'clientStrokeId': clientStrokeId,
       'color': color,
       'width': width,
@@ -98,6 +105,7 @@ abstract class PublicStroke
       '__className__': 'PublicStroke',
       'id': id,
       'tileIndex': tileIndex,
+      'gestureId': gestureId,
       'clientStrokeId': clientStrokeId,
       'color': color,
       'width': width,
@@ -116,6 +124,7 @@ class _PublicStrokeImpl extends PublicStroke {
   _PublicStrokeImpl({
     required int id,
     required int tileIndex,
+    required String gestureId,
     required String clientStrokeId,
     required String color,
     required double width,
@@ -124,6 +133,7 @@ class _PublicStrokeImpl extends PublicStroke {
   }) : super._(
          id: id,
          tileIndex: tileIndex,
+         gestureId: gestureId,
          clientStrokeId: clientStrokeId,
          color: color,
          width: width,
@@ -138,6 +148,7 @@ class _PublicStrokeImpl extends PublicStroke {
   PublicStroke copyWith({
     int? id,
     int? tileIndex,
+    String? gestureId,
     String? clientStrokeId,
     String? color,
     double? width,
@@ -147,6 +158,7 @@ class _PublicStrokeImpl extends PublicStroke {
     return PublicStroke(
       id: id ?? this.id,
       tileIndex: tileIndex ?? this.tileIndex,
+      gestureId: gestureId ?? this.gestureId,
       clientStrokeId: clientStrokeId ?? this.clientStrokeId,
       color: color ?? this.color,
       width: width ?? this.width,

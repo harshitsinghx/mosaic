@@ -1,0 +1,12 @@
+class: UndoneGesture
+table: undone_gesture
+serverOnly: true
+fields:
+  roomId: int, relation(parent=room, onDelete=Cascade)
+  participantId: int, relation(parent=participant, onDelete=Cascade)
+  gestureId: String
+  undoneAt: DateTime, default=now
+indexes:
+  undone_gesture_unique_idx:
+    fields: roomId, participantId, gestureId
+    unique: true

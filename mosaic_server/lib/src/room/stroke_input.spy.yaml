@@ -1,5 +1,6 @@
 class: StrokeInput
 fields:
+  gestureId: String
   clientStrokeId: String
   color: String
   width: double

@@ -11,11 +11,13 @@ void main() {
     final session = sessionBuilder.build();
 
     StrokeInput makeStroke({
+      String? gestureId,
       String id = 's1_0',
       String color = '#E85A46',
       double width = 0.026,
       List<StrokePoint>? points,
     }) => StrokeInput(
+      gestureId: gestureId ?? 'g-$id',
       clientStrokeId: id,
       color: color,
       width: width,
@@ -566,7 +568,8 @@ void main() {
             p1.playerToken,
             makeStroke(id: 'grace-ok'),
           );
-          expect(graceStroke.clientStrokeId, 'grace-ok');
+          expect(graceStroke, isNotNull);
+          expect(graceStroke!.clientStrokeId, 'grace-ok');
 
           // 2s past endsAt -> rejected with timeUp and auto-finished to ended!
           await Room.db.updateRow(
@@ -786,8 +789,10 @@ void main() {
             makeStroke(id: 'dup-1'),
           );
 
-          expect(first.tileIndex, 0);
-          expect(second.id, first.id);
+          expect(first, isNotNull);
+          expect(second, isNotNull);
+          expect(first!.tileIndex, 0);
+          expect(second!.id, first.id);
           expect(await Stroke.db.count(session), 1);
         },
       );
@@ -897,6 +902,246 @@ void main() {
         },
       );
     });
+
+    group('when undoing gestures', () {
+      test(
+        'then removes whole multi-segment gesture (and eraser), ignores retries, and blocks late segments',
+        () async {
+          final created = await endpoints.room.createRoom(sessionBuilder);
+          final p1 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Alice',
+          );
+          final p2 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Bob',
+          );
+          await endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            'sunset_lighthouse',
+            90,
+          );
+
+          // Gesture 1 (kept).
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(gestureId: 'g1', id: 'g1_0'),
+          );
+          // Gesture 2 (2 segments + eraser gesture 3).
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(gestureId: 'g2', id: 'g2_0'),
+          );
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(gestureId: 'g2', id: 'g2_1'),
+          );
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(gestureId: 'g3', id: 'g3_0', color: 'eraser'),
+          );
+          // Bob's gesture on tile 1 must remain untouched.
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p2.playerToken,
+            makeStroke(gestureId: 'b1', id: 'b1_0'),
+          );
+
+          // Undo eraser gesture 3.
+          expect(
+            await endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'g3',
+            ),
+            isTrue,
+          );
+
+          // Undo multi-segment gesture 2.
+          expect(
+            await endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'g2',
+            ),
+            isTrue,
+          );
+
+          // Retrying undo of g2 is idempotent and does NOT remove g1!
+          expect(
+            await endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'g2',
+            ),
+            isFalse,
+          );
+
+          // Late in-flight segment for g2 arriving after undo is ignored!
+          final lateSeg = await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(gestureId: 'g2', id: 'g2_2'),
+          );
+          expect(lateSeg, isNull);
+
+          final remaining = await Stroke.db.find(
+            session,
+            orderBy: (t) => t.id.asc(),
+          );
+          expect(
+            remaining.map((s) => s.clientStrokeId).toList(),
+            ['g1_0', 'b1_0'],
+          );
+        },
+      );
+
+      test(
+        'then enforces token ownership, spectator block, and live-only state',
+        () async {
+          final created = await endpoints.room.createRoom(sessionBuilder);
+          final p1 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Alice',
+          );
+          final p2 = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Bob',
+          );
+
+          // Waiting room rejected.
+          await expectLater(
+            endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'g1',
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.roomNotWaiting,
+              ),
+            ),
+          );
+
+          await endpoints.room.startRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+            'cozy_island',
+            90,
+          );
+
+          await endpoints.room.addStroke(
+            sessionBuilder,
+            created.joinCode,
+            p1.playerToken,
+            makeStroke(gestureId: 'alice-g1', id: 'alice-g1_0'),
+          );
+
+          // Wrong token rejected.
+          await expectLater(
+            endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              'bad-token',
+              'alice-g1',
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.unauthorized,
+              ),
+            ),
+          );
+
+          // Another player cannot undo Alice's gesture.
+          await endpoints.room.undoGesture(
+            sessionBuilder,
+            created.joinCode,
+            p2.playerToken,
+            'alice-g1',
+          );
+          expect(await Stroke.db.count(session), 1);
+
+          // Spectator rejected.
+          await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Cara',
+          );
+          await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Dan',
+          );
+          final spec = await endpoints.room.joinRoom(
+            sessionBuilder,
+            created.joinCode,
+            'Spec',
+          );
+          await expectLater(
+            endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              spec.playerToken,
+              'alice-g1',
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.spectatorCannotDraw,
+              ),
+            ),
+          );
+
+          // Ended room rejected.
+          await endpoints.room.finishRoom(
+            sessionBuilder,
+            created.joinCode,
+            created.hostToken,
+          );
+          await expectLater(
+            endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'alice-g1',
+            ),
+            throwsA(
+              isA<RoomException>().having(
+                (e) => e.code,
+                'code',
+                RoomErrorCode.roomEnded,
+              ),
+            ),
+          );
+        },
+      );
+    });
   });
 
   withServerpod(
@@ -992,6 +1237,7 @@ void main() {
               created.joinCode,
               p1.playerToken,
               StrokeInput(
+                gestureId: 'g-saved-0',
                 clientStrokeId: 'saved-0',
                 color: '#1A1714',
                 width: 0.026,
@@ -1003,6 +1249,7 @@ void main() {
               created.joinCode,
               p2.playerToken,
               StrokeInput(
+                gestureId: 'g-saved-1',
                 clientStrokeId: 'saved-1',
                 color: '#2563EB',
                 width: 0.026,
@@ -1060,12 +1307,13 @@ void main() {
               ),
             );
 
-            // Add another stroke on tile 0 and finish room -> reveal!
+            // Add another stroke on tile 0, test live gestureUndone, then finish room -> reveal!
             await endpoints.room.addStroke(
               sessionBuilder,
               created.joinCode,
               p1.playerToken,
               StrokeInput(
+                gestureId: 'g-after-clear',
                 clientStrokeId: 'after-clear-0',
                 color: '#E85A46',
                 width: 0.026,

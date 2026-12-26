@@ -2,6 +2,7 @@ class: PublicStroke
 fields:
   id: int
   tileIndex: int
+  gestureId: String
   clientStrokeId: String
   color: String
   width: double

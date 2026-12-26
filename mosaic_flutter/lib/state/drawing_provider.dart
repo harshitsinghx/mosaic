@@ -8,14 +8,16 @@ import '../config/round_timer.dart';
 import '../widgets/mosaic_surface.dart';
 import 'room_providers.dart';
 
-/// Manages live drawing events (`stroke` and `tileCleared`) grouped by tile,
-/// with deduplication and exponential-backoff reconnection.
+/// Manages live drawing events (`stroke`, `tileCleared`, and `gestureUndone`)
+/// grouped by tile, with deduplication, undone-gesture suppression, and
+/// exponential-backoff reconnection.
 typedef DrawingStreamKey = ({String joinCode, String token});
 
 class DrawingState {
   final LobbyStatusKind status;
   final Map<int, List<PublicStroke>> strokesByTile;
   final Map<int, int> clearVersions;
+  final Map<int, Set<String>> undoneGesturesByTile;
   final String? errorMessage;
   final int reconnectAttempt;
   final bool isFatalError;
@@ -24,6 +26,7 @@ class DrawingState {
     this.status = LobbyStatusKind.connecting,
     this.strokesByTile = const {},
     this.clearVersions = const {},
+    this.undoneGesturesByTile = const {},
     this.errorMessage,
     this.reconnectAttempt = 0,
     this.isFatalError = false,
@@ -34,10 +37,28 @@ class DrawingState {
 
   int clearVersionForTile(int tileIndex) => clearVersions[tileIndex] ?? 0;
 
+  bool isGestureUndone(int tileIndex, String gestureId) =>
+      undoneGesturesByTile[tileIndex]?.contains(gestureId) ?? false;
+
+  /// Returns the latest non-undone `gestureId` on [tileIndex], or `null` when
+  /// the tile has no strokes to undo.
+  String? lastGestureIdForTile(int tileIndex) {
+    final list = strokesByTile[tileIndex];
+    if (list == null || list.isEmpty) return null;
+    for (var i = list.length - 1; i >= 0; i--) {
+      final gid = list[i].gestureId;
+      if (!isGestureUndone(tileIndex, gid)) {
+        return gid;
+      }
+    }
+    return null;
+  }
+
   DrawingState copyWith({
     LobbyStatusKind? status,
     Map<int, List<PublicStroke>>? strokesByTile,
     Map<int, int>? clearVersions,
+    Map<int, Set<String>>? undoneGesturesByTile,
     String? errorMessage,
     bool clearError = false,
     int? reconnectAttempt,
@@ -47,6 +68,7 @@ class DrawingState {
       status: status ?? this.status,
       strokesByTile: strokesByTile ?? this.strokesByTile,
       clearVersions: clearVersions ?? this.clearVersions,
+      undoneGesturesByTile: undoneGesturesByTile ?? this.undoneGesturesByTile,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       reconnectAttempt: reconnectAttempt ?? this.reconnectAttempt,
       isFatalError: isFatalError ?? this.isFatalError,
@@ -78,8 +100,10 @@ class DrawingNotifier extends Notifier<DrawingState> {
     return const DrawingState();
   }
 
-  /// Adds a confirmed stroke immediately without waiting for the stream echo.
+  /// Adds a confirmed stroke immediately unless its gesture was already undone.
   void recordStroke(PublicStroke stroke) {
+    if (state.isGestureUndone(stroke.tileIndex, stroke.gestureId)) return;
+
     final key = '${stroke.tileIndex}:${stroke.clientStrokeId}';
     if (!_seenKeys.add(key)) return;
 
@@ -89,6 +113,32 @@ class DrawingNotifier extends Notifier<DrawingState> {
     nextMap[stroke.tileIndex] = list;
 
     state = state.copyWith(strokesByTile: nextMap);
+  }
+
+  /// Removes all segments of [gestureId] on [tileIndex] and remembers the
+  /// tombstone so late-arriving segments never reappear.
+  void undoGesture(int tileIndex, String gestureId) {
+    final nextUndone = Map<int, Set<String>>.from(state.undoneGesturesByTile);
+    final tileSet = Set<String>.from(nextUndone[tileIndex] ?? const {})
+      ..add(gestureId);
+    nextUndone[tileIndex] = tileSet;
+
+    final nextMap = Map<int, List<PublicStroke>>.from(state.strokesByTile);
+    final existing = nextMap[tileIndex];
+    if (existing != null) {
+      final filtered = existing.where((s) => s.gestureId != gestureId).toList();
+      for (final removed in existing) {
+        if (removed.gestureId == gestureId) {
+          _seenKeys.remove('$tileIndex:${removed.clientStrokeId}');
+        }
+      }
+      nextMap[tileIndex] = filtered;
+    }
+
+    state = state.copyWith(
+      strokesByTile: nextMap,
+      undoneGesturesByTile: nextUndone,
+    );
   }
 
   /// Clears all strokes for [tileIndex] when host clears a tile or removes a player.
@@ -147,6 +197,10 @@ class DrawingNotifier extends Notifier<DrawingState> {
         } else if (event.type == DrawingEventType.tileCleared &&
             event.clearedTileIndex != null) {
           clearTile(event.clearedTileIndex!);
+        } else if (event.type == DrawingEventType.gestureUndone &&
+            event.undoneTileIndex != null &&
+            event.undoneGestureId != null) {
+          undoGesture(event.undoneTileIndex!, event.undoneGestureId!);
         }
       },
       onError: (Object error) {

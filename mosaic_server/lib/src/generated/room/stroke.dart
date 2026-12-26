@@ -21,18 +21,21 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
     required this.roomId,
     required this.participantId,
     required this.tileIndex,
+    String? gestureId,
     required this.clientStrokeId,
     required this.color,
     required this.width,
     required this.points,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? DateTime.now();
+  }) : gestureId = gestureId ?? 'legacy',
+       createdAt = createdAt ?? DateTime.now();
 
   factory Stroke({
     int? id,
     required int roomId,
     required int participantId,
     required int tileIndex,
+    String? gestureId,
     required String clientStrokeId,
     required String color,
     required double width,
@@ -46,6 +49,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
       roomId: jsonSerialization['roomId'] as int,
       participantId: jsonSerialization['participantId'] as int,
       tileIndex: jsonSerialization['tileIndex'] as int,
+      gestureId: jsonSerialization['gestureId'] as String?,
       clientStrokeId: jsonSerialization['clientStrokeId'] as String,
       color: jsonSerialization['color'] as String,
       width: (jsonSerialization['width'] as num).toDouble(),
@@ -71,6 +75,8 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
 
   int tileIndex;
 
+  String gestureId;
+
   String clientStrokeId;
 
   String color;
@@ -92,6 +98,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
     int? roomId,
     int? participantId,
     int? tileIndex,
+    String? gestureId,
     String? clientStrokeId,
     String? color,
     double? width,
@@ -106,6 +113,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
       'roomId': roomId,
       'participantId': participantId,
       'tileIndex': tileIndex,
+      'gestureId': gestureId,
       'clientStrokeId': clientStrokeId,
       'color': color,
       'width': width,
@@ -155,6 +163,7 @@ class _StrokeImpl extends Stroke {
     required int roomId,
     required int participantId,
     required int tileIndex,
+    String? gestureId,
     required String clientStrokeId,
     required String color,
     required double width,
@@ -165,6 +174,7 @@ class _StrokeImpl extends Stroke {
          roomId: roomId,
          participantId: participantId,
          tileIndex: tileIndex,
+         gestureId: gestureId,
          clientStrokeId: clientStrokeId,
          color: color,
          width: width,
@@ -181,6 +191,7 @@ class _StrokeImpl extends Stroke {
     int? roomId,
     int? participantId,
     int? tileIndex,
+    String? gestureId,
     String? clientStrokeId,
     String? color,
     double? width,
@@ -192,6 +203,7 @@ class _StrokeImpl extends Stroke {
       roomId: roomId ?? this.roomId,
       participantId: participantId ?? this.participantId,
       tileIndex: tileIndex ?? this.tileIndex,
+      gestureId: gestureId ?? this.gestureId,
       clientStrokeId: clientStrokeId ?? this.clientStrokeId,
       color: color ?? this.color,
       width: width ?? this.width,
@@ -216,6 +228,11 @@ class StrokeUpdateTable extends _is.UpdateTable<StrokeTable> {
 
   _is.ColumnValue<int, int> tileIndex(int value) => _is.ColumnValue(
     table.tileIndex,
+    value,
+  );
+
+  _is.ColumnValue<String, String> gestureId(String value) => _is.ColumnValue(
+    table.gestureId,
     value,
   );
 
@@ -263,6 +280,11 @@ class StrokeTable extends _is.Table<int?> {
       'tileIndex',
       this,
     );
+    gestureId = _is.ColumnString(
+      'gestureId',
+      this,
+      hasDefault: true,
+    );
     clientStrokeId = _is.ColumnString(
       'clientStrokeId',
       this,
@@ -294,6 +316,8 @@ class StrokeTable extends _is.Table<int?> {
 
   late final _is.ColumnInt tileIndex;
 
+  late final _is.ColumnString gestureId;
+
   late final _is.ColumnString clientStrokeId;
 
   late final _is.ColumnString color;
@@ -310,6 +334,7 @@ class StrokeTable extends _is.Table<int?> {
     roomId,
     participantId,
     tileIndex,
+    gestureId,
     clientStrokeId,
     color,
     width,

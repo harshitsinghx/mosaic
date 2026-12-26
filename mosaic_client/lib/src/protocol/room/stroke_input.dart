@@ -17,6 +17,7 @@ import '../room/stroke_point.dart' as _im9ueh85;
 abstract class StrokeInput
     implements _isc.SerializableModel, _isc.ProtocolSerialization {
   StrokeInput._({
+    required this.gestureId,
     required this.clientStrokeId,
     required this.color,
     required this.width,
@@ -24,6 +25,7 @@ abstract class StrokeInput
   });
 
   factory StrokeInput({
+    required String gestureId,
     required String clientStrokeId,
     required String color,
     required double width,
@@ -32,6 +34,7 @@ abstract class StrokeInput
 
   factory StrokeInput.fromJson(Map<String, dynamic> jsonSerialization) {
     return StrokeInput(
+      gestureId: jsonSerialization['gestureId'] as String,
       clientStrokeId: jsonSerialization['clientStrokeId'] as String,
       color: jsonSerialization['color'] as String,
       width: (jsonSerialization['width'] as num).toDouble(),
@@ -40,6 +43,8 @@ abstract class StrokeInput
       ),
     );
   }
+
+  String gestureId;
 
   String clientStrokeId;
 
@@ -53,6 +58,7 @@ abstract class StrokeInput
   /// with some or all fields replaced by the given arguments.
   @_isc.useResult
   StrokeInput copyWith({
+    String? gestureId,
     String? clientStrokeId,
     String? color,
     double? width,
@@ -62,6 +68,7 @@ abstract class StrokeInput
   Map<String, dynamic> toJson() {
     return {
       '__className__': 'StrokeInput',
+      'gestureId': gestureId,
       'clientStrokeId': clientStrokeId,
       'color': color,
       'width': width,
@@ -73,6 +80,7 @@ abstract class StrokeInput
   Map<String, dynamic> toJsonForProtocol() {
     return {
       '__className__': 'StrokeInput',
+      'gestureId': gestureId,
       'clientStrokeId': clientStrokeId,
       'color': color,
       'width': width,
@@ -88,11 +96,13 @@ abstract class StrokeInput
 
 class _StrokeInputImpl extends StrokeInput {
   _StrokeInputImpl({
+    required String gestureId,
     required String clientStrokeId,
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
   }) : super._(
+         gestureId: gestureId,
          clientStrokeId: clientStrokeId,
          color: color,
          width: width,
@@ -104,12 +114,14 @@ class _StrokeInputImpl extends StrokeInput {
   @_isc.useResult
   @override
   StrokeInput copyWith({
+    String? gestureId,
     String? clientStrokeId,
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
   }) {
     return StrokeInput(
+      gestureId: gestureId ?? this.gestureId,
       clientStrokeId: clientStrokeId ?? this.clientStrokeId,
       color: color ?? this.color,
       width: width ?? this.width,
