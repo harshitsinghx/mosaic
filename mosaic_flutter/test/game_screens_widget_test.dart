@@ -4,11 +4,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mosaic/main.dart';
 import 'package:mosaic/screens/host_game_screen.dart';
 import 'package:mosaic/screens/player_tile_screen.dart';
 import 'package:mosaic/screens/reveal_screen.dart';
 import 'package:mosaic/state/drawing_provider.dart';
 import 'package:mosaic/state/room_providers.dart';
+import 'package:mosaic/state/session_storage.dart';
+import 'package:mosaic/state/session_storage_backend.dart';
 import 'package:mosaic/theme/mosaic_theme.dart';
 import 'package:mosaic/widgets/countdown_pill.dart';
 import 'package:mosaic/widgets/mosaic_surface.dart';
@@ -35,6 +38,37 @@ class _FakeDrawingNotifier extends DrawingNotifier {
 
   @override
   void retry() {}
+}
+
+class _FakeEndpointRoom extends Fake implements EndpointRoom {
+  _FakeEndpointRoom({this.assignment});
+
+  final PlayerAssignment? assignment;
+  final List<String> getMyTileCalls = [];
+  int addStrokeCalls = 0;
+
+  @override
+  Future<PlayerAssignment> getMyTile(String code, String playerToken) async {
+    getMyTileCalls.add('$code:$playerToken');
+    return assignment!;
+  }
+
+  @override
+  Future<PublicStroke?> addStroke(
+    String code,
+    String playerToken,
+    StrokeInput stroke,
+  ) async {
+    addStrokeCalls++;
+    return null;
+  }
+}
+
+class _FakeClient extends Fake implements Client {
+  _FakeClient(this.room);
+
+  @override
+  final EndpointRoom room;
 }
 
 RoomSnapshot _makeSnapshot({
@@ -239,6 +273,249 @@ void main() {
             .toList(),
         ['g1_0'],
       );
+    },
+  );
+
+  test(
+    'DrawingNotifier orders out-of-order pipelined segments and caches unchanged tiles',
+    () {
+      const key = (joinCode: 'ABC234', token: 'host-tok');
+      final container = ProviderContainer(
+        overrides: [
+          drawingProvider(key).overrideWith(
+            () => _FakeDrawingNotifier(
+              key,
+              const DrawingState(status: LobbyStatusKind.live),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(drawingProvider(key).notifier);
+
+      // Record baseline stroke on tile 1 and capture its cached RenderStroke list.
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 1,
+          tileIndex: 1,
+          gestureId: 't1g1',
+          clientStrokeId: 't1g1_0',
+        ),
+      );
+      final tile1Before = container
+          .read(drawingProvider(key))
+          .renderStrokesForTile(1);
+
+      // Record pipelined segments on tile 0 out of order, plus another gesture.
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 2,
+          tileIndex: 0,
+          gestureId: 'g1',
+          clientStrokeId: 'g1_2',
+        ),
+      );
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 3,
+          tileIndex: 0,
+          gestureId: 'g2',
+          clientStrokeId: 'g2_0',
+        ),
+      );
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 4,
+          tileIndex: 0,
+          gestureId: 'g1',
+          clientStrokeId: 'g1_10',
+        ),
+      );
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 5,
+          tileIndex: 0,
+          gestureId: 'g1',
+          clientStrokeId: 'g1_1',
+        ),
+      );
+      notifier.recordStroke(
+        _makePublicStroke(
+          id: 6,
+          tileIndex: 0,
+          gestureId: 'g1',
+          clientStrokeId: 'g1_0',
+        ),
+      );
+
+      final state = container.read(drawingProvider(key));
+      expect(
+        state.strokesForTile(0).map((s) => s.clientStrokeId).toList(),
+        ['g1_0', 'g1_1', 'g1_2', 'g1_10', 'g2_0'],
+      );
+      expect(
+        state.renderStrokesForTile(0).map((s) => s.key).toList(),
+        ['0:g1_0', '0:g1_1', '0:g1_2', '0:g1_10', '0:g2_0'],
+      );
+
+      // Updating tile 0 MUST leave tile 1's cached list reference identical.
+      final tile1After = state.renderStrokesForTile(1);
+      expect(identical(tile1Before, tile1After), isTrue);
+    },
+  );
+
+  testWidgets(
+    'MosaicApp started with matching ?code= and saved player session resumes tile',
+    (tester) async {
+      final backend = InMemorySessionStorageBackend();
+      SessionStorage.setBackendForTest(backend);
+      await SessionStorage.savePlayer(
+        joinCode: 'ABC234',
+        playerToken: 'p1-tok',
+        nickname: 'Alice',
+      );
+
+      final fakeRoom = _FakeEndpointRoom(assignment: _makeAssignment());
+      final fakeClient = _FakeClient(fakeRoom);
+      final snapshot = _makeSnapshot(rows: 2, cols: 2, playerCount: 2);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('resume-matching-code'),
+          overrides: [
+            serverClientProvider.overrideWithValue(fakeClient),
+            lobbyProvider('ABC234').overrideWith(
+              () => _FakeLobbyNotifier(
+                'ABC234',
+                LobbyState(
+                  joinCode: 'ABC234',
+                  status: LobbyStatusKind.live,
+                  snapshot: snapshot,
+                ),
+              ),
+            ),
+            drawingProvider(
+              (joinCode: 'ABC234', token: 'p1-tok'),
+            ).overrideWith(
+              () => _FakeDrawingNotifier(
+                (joinCode: 'ABC234', token: 'p1-tok'),
+                const DrawingState(status: LobbyStatusKind.live),
+              ),
+            ),
+          ],
+          child: const MosaicApp(initialJoinCode: 'ABC234'),
+        ),
+      );
+      // Let async SessionStorage.load() + getMyTile() resolve and rebuild.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeRoom.getMyTileCalls, ['ABC234:p1-tok']);
+      expect(find.text('Alice'), findsOneWidget);
+      expect(find.text('ROW 1 • COL 1'), findsOneWidget);
+      expect(find.text('Join a Room'), findsNothing);
+      expect(find.text('Pick'), findsOneWidget);
+      expect(find.text('Undo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'MosaicApp started with different ?code= and saved session opens Join form',
+    (tester) async {
+      final backend = InMemorySessionStorageBackend();
+      SessionStorage.setBackendForTest(backend);
+      await SessionStorage.savePlayer(
+        joinCode: 'ABC234',
+        playerToken: 'p1-tok',
+        nickname: 'Alice',
+      );
+
+      final fakeRoom = _FakeEndpointRoom(assignment: _makeAssignment());
+      final fakeClient = _FakeClient(fakeRoom);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('open-join-different-code'),
+          overrides: [
+            serverClientProvider.overrideWithValue(fakeClient),
+          ],
+          child: const MosaicApp(initialJoinCode: 'XYZ789'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fakeRoom.getMyTileCalls, isEmpty);
+      expect(find.text('XYZ789'), findsOneWidget);
+      expect(find.text('Alice'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'PlayerTileScreen eyedropper tap enables pick mode and does not send a stroke',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final fakeRoom = _FakeEndpointRoom(assignment: _makeAssignment());
+      final fakeClient = _FakeClient(fakeRoom);
+      final snapshot = _makeSnapshot(rows: 2, cols: 2, playerCount: 2);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('eyedropper-no-draw'),
+          overrides: [
+            serverClientProvider.overrideWithValue(fakeClient),
+            lobbyProvider('ABC234').overrideWith(
+              () => _FakeLobbyNotifier(
+                'ABC234',
+                LobbyState(
+                  joinCode: 'ABC234',
+                  status: LobbyStatusKind.live,
+                  snapshot: snapshot,
+                ),
+              ),
+            ),
+            drawingProvider(
+              (joinCode: 'ABC234', token: 'p1-tok'),
+            ).overrideWith(
+              () => _FakeDrawingNotifier(
+                (joinCode: 'ABC234', token: 'p1-tok'),
+                const DrawingState(status: LobbyStatusKind.live),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildMosaicTheme(),
+            home: PlayerTileScreen(
+              joinCode: 'ABC234',
+              playerToken: 'p1-tok',
+              nickname: 'Alice',
+              initialAssignment: _makeAssignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Pick'));
+      await tester.pump();
+      expect(
+        find.text(
+          'Tap any spot on your tile to pick its exact colour from the original picture.',
+        ),
+        findsOneWidget,
+      );
+
+      // Tap right in the center of the StrokeCanvas while eyedropper is active.
+      await tester.tap(find.byType(StrokeCanvas));
+      await tester.pump();
+      expect(fakeRoom.addStrokeCalls, 0);
+      expect(tester.takeException(), isNull);
     },
   );
 

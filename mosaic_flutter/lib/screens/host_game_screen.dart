@@ -182,7 +182,15 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
   @override
   Widget build(BuildContext context) {
     final lobby = ref.watch(lobbyProvider(widget.joinCode));
-    final drawing = ref.watch(drawingProvider(_drawingKey));
+    // Only watch stream status/error at board level — individual tiles watch
+    // their own cached stroke list via `.select(...)` so only the changed tile
+    // rebuilds and repaints.
+    final drawingStatus = ref.watch(
+      drawingProvider(_drawingKey).select((s) => s.status),
+    );
+    final drawingError = ref.watch(
+      drawingProvider(_drawingKey).select((s) => s.errorMessage),
+    );
     final snapshot = lobby.snapshot ?? widget.initialSnapshot;
 
     ref.listen<LobbyState>(lobbyProvider(widget.joinCode), (prev, next) {
@@ -216,10 +224,10 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
 
     final isReconnecting =
         lobby.status == LobbyStatusKind.reconnecting ||
-        drawing.status == LobbyStatusKind.reconnecting;
+        drawingStatus == LobbyStatusKind.reconnecting;
     final hasError =
         lobby.status == LobbyStatusKind.error ||
-        drawing.status == LobbyStatusKind.error;
+        drawingStatus == LobbyStatusKind.error;
 
     return Scaffold(
       body: MosaicBackground(
@@ -333,7 +341,7 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
                         ? MosaicColors.errorInk
                         : MosaicColors.ink,
                     message:
-                        drawing.errorMessage ??
+                        drawingError ??
                         lobby.errorMessage ??
                         'Reconnecting to the live board…',
                     actionLabel: 'Retry',
@@ -364,11 +372,8 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
                                           row: r,
                                           col: c,
                                           tileIndex: r * cols + c,
+                                          drawingKey: _drawingKey,
                                           player: byTile[r * cols + c],
-                                          strokes: drawing
-                                              .strokesForTile(r * cols + c)
-                                              .map(RenderStroke.fromPublic)
-                                              .toList(),
                                           onClear: (player) =>
                                               _confirmClearTile(
                                                 r * cols + c,
@@ -406,12 +411,12 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
   }
 }
 
-class _LiveBoardTile extends StatelessWidget {
+class _LiveBoardTile extends ConsumerWidget {
   final int row;
   final int col;
   final int tileIndex;
+  final DrawingStreamKey drawingKey;
   final LobbyPlayer? player;
-  final List<RenderStroke> strokes;
   final ValueChanged<LobbyPlayer> onClear;
   final ValueChanged<LobbyPlayer> onRemove;
 
@@ -419,14 +424,14 @@ class _LiveBoardTile extends StatelessWidget {
     required this.row,
     required this.col,
     required this.tileIndex,
+    required this.drawingKey,
     required this.player,
-    required this.strokes,
     required this.onClear,
     required this.onRemove,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final assignedPlayer = player;
     if (assignedPlayer == null) {
       return Container(
@@ -484,7 +489,7 @@ class _LiveBoardTile extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            StrokeCanvas(strokes: strokes),
+            _SelectiveTileCanvas(drawingKey: drawingKey, tileIndex: tileIndex),
             Positioned(
               top: 4,
               left: 4,
@@ -612,5 +617,27 @@ class _LiveBoardTile extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Watches ONLY [tileIndex]'s cached stroke list reference so updates to other
+/// tiles never trigger a rebuild or `saveLayer` repaint here.
+class _SelectiveTileCanvas extends ConsumerWidget {
+  final DrawingStreamKey drawingKey;
+  final int tileIndex;
+
+  const _SelectiveTileCanvas({
+    required this.drawingKey,
+    required this.tileIndex,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strokes = ref.watch(
+      drawingProvider(
+        drawingKey,
+      ).select((s) => s.renderStrokesForTile(tileIndex)),
+    );
+    return StrokeCanvas(strokes: strokes);
   }
 }

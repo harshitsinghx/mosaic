@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:mosaic_client/mosaic_client.dart';
 import '../config/drawing_palette.dart';
 import '../config/game_pictures.dart';
 import '../config/image_pixel_sampler.dart';
+import '../config/round_timer.dart';
 import '../state/drawing_provider.dart';
 import '../state/room_providers.dart';
 import '../state/session_storage.dart';
@@ -41,11 +43,13 @@ class PlayerTileScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
-  static const Duration _segmentFlushInterval = Duration(milliseconds: 100);
+  static const Duration _segmentFlushInterval = Duration(milliseconds: 50);
+  static const int _maxConcurrentSends = 4;
   static const double _minPointDistance = 0.002;
   static const int _maxSegmentPoints = 200;
 
   PlayerAssignment? _assignment;
+  Duration? _initialServerOffset;
   String? _errorMessage;
   bool _isLoading = false;
   bool _navigatedToReveal = false;
@@ -70,7 +74,8 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   int _lastClearVersion = 0;
   final List<RenderStroke> _pendingStrokes = [];
   final Set<String> _localUndoneGestures = {};
-  Future<void> _sendChain = Future<void>.value();
+  final Queue<({StrokeInput input, String pendingKey})> _sendQueue = Queue();
+  int _inFlightSends = 0;
   String? _sendError;
 
   DrawingStreamKey get _drawingKey =>
@@ -83,7 +88,12 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   void initState() {
     super.initState();
     _assignment = widget.initialAssignment;
-    if (_assignment == null) {
+    final initial = widget.initialAssignment;
+    if (initial != null) {
+      _initialServerOffset = RoundTimer.computeServerOffset(
+        serverNow: initial.serverNow,
+      );
+    } else {
       unawaited(_fetchMyTile());
     }
   }
@@ -117,6 +127,9 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       }
       setState(() {
         _assignment = result;
+        _initialServerOffset = RoundTimer.computeServerOffset(
+          serverNow: result.serverNow,
+        );
         _isLoading = false;
       });
     } on RoomException catch (error) {
@@ -327,7 +340,21 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       points: batchPoints,
     );
 
-    _sendChain = _sendChain.then((_) => _sendSegment(input, pendingKey));
+    _sendQueue.add((input: input, pendingKey: pendingKey));
+    _pumpSendQueue();
+  }
+
+  void _pumpSendQueue() {
+    while (_inFlightSends < _maxConcurrentSends && _sendQueue.isNotEmpty) {
+      final job = _sendQueue.removeFirst();
+      _inFlightSends++;
+      unawaited(
+        _sendSegment(job.input, job.pendingKey).whenComplete(() {
+          _inFlightSends--;
+          _pumpSendQueue();
+        }),
+      );
+    }
   }
 
   Future<void> _sendSegment(StrokeInput input, String pendingKey) async {
@@ -502,6 +529,10 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
         lobby.status == LobbyStatusKind.error ||
         (drawing?.status == LobbyStatusKind.error);
 
+    final effectiveServerOffset = lobby.snapshot != null
+        ? lobby.serverOffset
+        : (_initialServerOffset ?? Duration.zero);
+
     return Scaffold(
       body: MosaicBackground(
         child: SafeArea(
@@ -551,7 +582,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                           if (endsAt != null) ...[
                             CountdownPill(
                               endsAt: endsAt,
-                              serverOffset: lobby.serverOffset,
+                              serverOffset: effectiveServerOffset,
                               onExpired: () {
                                 _endStroke();
                                 setState(() => _timeLocked = true);

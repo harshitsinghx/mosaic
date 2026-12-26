@@ -1405,6 +1405,115 @@ void main() {
             );
           },
         );
+
+        test(
+          'then handles concurrent addStroke calls from 2 players and reports DB latency',
+          () async {
+            final created = await endpoints.room.createRoom(sessionBuilder);
+            final p1 = await endpoints.room.joinRoom(
+              sessionBuilder,
+              created.joinCode,
+              'Alice',
+            );
+            final p2 = await endpoints.room.joinRoom(
+              sessionBuilder,
+              created.joinCode,
+              'Bob',
+            );
+            await endpoints.room.startRoom(
+              sessionBuilder,
+              created.joinCode,
+              created.hostToken,
+              'sunset_lighthouse',
+              90,
+            );
+
+            // Parallel addStroke calls (verifies FOR SHARE allows concurrent draws).
+            StrokeInput makeParallelStroke(String gid, String id) =>
+                StrokeInput(
+                  gestureId: gid,
+                  clientStrokeId: id,
+                  color: '#E85A46',
+                  width: 0.026,
+                  points: [
+                    StrokePoint(x: 0.1, y: 0.2),
+                    StrokePoint(x: 0.6, y: 0.7),
+                  ],
+                );
+
+            final parallelResults = await Future.wait([
+              for (var i = 0; i < 4; i++)
+                endpoints.room.addStroke(
+                  sessionBuilder,
+                  created.joinCode,
+                  p1.playerToken,
+                  makeParallelStroke('par-a', 'par-a_$i'),
+                ),
+              for (var i = 0; i < 4; i++)
+                endpoints.room.addStroke(
+                  sessionBuilder,
+                  created.joinCode,
+                  p2.playerToken,
+                  makeParallelStroke('par-b', 'par-b_$i'),
+                ),
+            ]);
+
+            expect(parallelResults.whereType<PublicStroke>().length, 8);
+            expect(
+              parallelResults.take(4).every((s) => s?.tileIndex == 0),
+              isTrue,
+            );
+            expect(
+              parallelResults.skip(4).every((s) => s?.tileIndex == 1),
+              isTrue,
+            );
+
+            // Verify JSON points round-trip from PostgreSQL via ORM read.
+            final stored = await Stroke.db.find(
+              sessionBuilder.build(),
+              where: (t) => t.clientStrokeId.equals('par-a_0'),
+            );
+            expect(stored, hasLength(1));
+            expect(stored.first.points, hasLength(2));
+            expect(stored.first.points.first.x, 0.1);
+            expect(stored.first.points.first.y, 0.2);
+
+            // Warmup + 50 sequential addStroke calls for PostgreSQL latency measurement.
+            for (var i = 0; i < 5; i++) {
+              await endpoints.room.addStroke(
+                sessionBuilder,
+                created.joinCode,
+                p1.playerToken,
+                makeParallelStroke('warm', 'warm_$i'),
+              );
+            }
+            final samplesMs = <double>[];
+            for (var i = 0; i < 50; i++) {
+              final sw = Stopwatch()..start();
+              await endpoints.room.addStroke(
+                sessionBuilder,
+                created.joinCode,
+                p1.playerToken,
+                makeParallelStroke('bench', 'bench_$i'),
+              );
+              sw.stop();
+              samplesMs.add(sw.elapsedMicroseconds / 1000.0);
+            }
+            samplesMs.sort();
+            final avg = samplesMs.reduce((a, b) => a + b) / samplesMs.length;
+            final p50 = samplesMs[samplesMs.length ~/ 2];
+            final p95 = samplesMs[((samplesMs.length - 1) * 0.95).round()];
+            // ignore: avoid_print
+            print(
+              'BENCH_AFTER_ADDSTROKE (n=${samplesMs.length}): '
+              'min=${samplesMs.first.toStringAsFixed(2)}ms | '
+              'p50=${p50.toStringAsFixed(2)}ms | '
+              'avg=${avg.toStringAsFixed(2)}ms | '
+              'p95=${p95.toStringAsFixed(2)}ms | '
+              'max=${samplesMs.last.toStringAsFixed(2)}ms',
+            );
+          },
+        );
       });
     },
     rollbackDatabase: RollbackDatabase.disabled,

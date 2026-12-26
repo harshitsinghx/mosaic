@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:serverpod/serverpod.dart';
 
@@ -859,126 +860,187 @@ class RoomEndpoint extends Endpoint {
       );
     }
 
-    final room = await Room.db.findFirstRow(
-      session,
-      where: (t) => t.joinCode.equals(normalizedCode),
-    );
-    if (room == null) {
-      throw RoomException(
-        code: RoomErrorCode.roomNotFound,
-        message: 'Room "$normalizedCode" was not found.',
-      );
-    }
-
-    if (room.state == RoomState.waiting) {
-      throw RoomException(
-        code: RoomErrorCode.roomNotWaiting,
-        message: 'The game has not started yet.',
-      );
-    }
-
-    final now = DateTime.now().toUtc();
-    if (room.state == RoomState.ended) {
-      throw RoomException(
-        code: RoomErrorCode.roomEnded,
-        message: 'This game has already ended.',
-      );
-    }
-
-    if (_isExpired(room, now)) {
-      await _autoFinishIfExpired(session, room);
-      throw RoomException(
-        code: RoomErrorCode.timeUp,
-        message: "Time's up! Drawing is locked.",
-      );
-    }
-
-    final participant = await Participant.db.findFirstRow(
-      session,
-      where: (t) => t.roomId.equals(room.id!) & t.token.equals(cleanedToken),
-    );
-    if (participant == null ||
-        !RoomUtils.constantTimeEquals(participant.token, cleanedToken)) {
-      throw RoomException(
-        code: RoomErrorCode.unauthorized,
-        message: 'Player session is invalid.',
-      );
-    }
-
-    final tileIndex = participant.tileIndex;
-    if (tileIndex == null) {
-      throw RoomException(
-        code: RoomErrorCode.spectatorCannotDraw,
-        message: 'Spectators cannot draw on tiles.',
-      );
-    }
-
     final gestureId = stroke.gestureId.trim();
     final strokeId = stroke.clientStrokeId.trim();
     final normalizedColor = StrokeRules.normalizeColor(stroke.color);
+    final now = DateTime.now().toUtc();
+    final pointsJson = jsonEncode(
+      stroke.points.map((p) => p.toJson()).toList(),
+    );
 
     PublicStroke? savedStroke;
     var shouldBroadcast = false;
+    Room? expiredRoomToFinish;
 
     await session.db.transaction((tx) async {
-      // Lock the room row so undoGesture and addStroke serialize cleanly.
-      final lockedRoom = await Room.db.findFirstRow(
-        session,
-        where: (t) => t.id.equals(room.id!),
-        lockMode: LockMode.forUpdate,
+      // Single round-trip verifies room, participant, tile, and undo tombstone
+      // using FOR SHARE on room so multiple players draw in parallel while
+      // undoGesture / finishRoom / removePlayer stay strictly serialized.
+      final authRows = await session.db.unsafeQuery(
+        '''
+        SELECT r."id", r."joinCode", r."state", r."createdAt", r."hostToken",
+               r."imageKey", r."rows", r."cols", r."startedAt",
+               r."durationSeconds", r."endsAt", r."endedAt",
+               p."id" AS participant_id, p."token" AS participant_token,
+               p."tileIndex" AS tile_index,
+               EXISTS (
+                 SELECT 1 FROM "undone_gesture" ug
+                 WHERE ug."roomId" = r."id"
+                   AND ug."participantId" = p."id"
+                   AND ug."gestureId" = @gestureId
+               ) AS already_undone
+        FROM "room" r
+        LEFT JOIN "participant" p
+          ON p."roomId" = r."id" AND p."token" = @token
+        WHERE r."joinCode" = @joinCode
+        FOR SHARE OF r
+        ''',
+        parameters: QueryParameters.named({
+          'joinCode': normalizedCode,
+          'token': cleanedToken,
+          'gestureId': gestureId,
+        }),
         transaction: tx,
       );
-      if (lockedRoom == null || lockedRoom.state == RoomState.ended) {
+
+      if (authRows.isEmpty) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotFound,
+          message: 'Room "$normalizedCode" was not found.',
+        );
+      }
+
+      final row = authRows.first.toColumnMap();
+      final roomStateName = row['state'] as String;
+      final roomState = RoomState.fromJson(roomStateName);
+      if (roomState == RoomState.waiting) {
+        throw RoomException(
+          code: RoomErrorCode.roomNotWaiting,
+          message: 'The game has not started yet.',
+        );
+      }
+      if (roomState == RoomState.ended) {
         throw RoomException(
           code: RoomErrorCode.roomEnded,
           message: 'This game has already ended.',
         );
       }
 
-      final alreadyUndone = await UndoneGesture.db.findFirstRow(
-        session,
-        where: (t) =>
-            t.roomId.equals(room.id!) &
-            t.participantId.equals(participant.id!) &
-            t.gestureId.equals(gestureId),
-        transaction: tx,
-      );
-      if (alreadyUndone != null) {
+      final endsAtRaw = row['endsAt'];
+      final endsAt = endsAtRaw is DateTime
+          ? (endsAtRaw.isUtc ? endsAtRaw : endsAtRaw.toUtc())
+          : null;
+      final roomId = row['id'] as int;
+
+      if (endsAt != null &&
+          now.isAfter(endsAt.add(RoomImages.strokeGracePeriod))) {
+        expiredRoomToFinish = Room(
+          id: roomId,
+          joinCode: row['joinCode'] as String,
+          state: roomState,
+          createdAt: (row['createdAt'] as DateTime).toUtc(),
+          hostToken: row['hostToken'] as String,
+          imageKey: row['imageKey'] as String?,
+          rows: row['rows'] as int?,
+          cols: row['cols'] as int?,
+          startedAt: (row['startedAt'] as DateTime?)?.toUtc(),
+          durationSeconds: row['durationSeconds'] as int?,
+          endsAt: endsAt,
+          endedAt: (row['endedAt'] as DateTime?)?.toUtc(),
+        );
+        return;
+      }
+
+      final participantId = row['participant_id'] as int?;
+      final participantToken = row['participant_token'] as String?;
+      if (participantId == null ||
+          participantToken == null ||
+          !RoomUtils.constantTimeEquals(participantToken, cleanedToken)) {
+        throw RoomException(
+          code: RoomErrorCode.unauthorized,
+          message: 'Player session is invalid.',
+        );
+      }
+
+      final tileIndex = row['tile_index'] as int?;
+      if (tileIndex == null) {
+        throw RoomException(
+          code: RoomErrorCode.spectatorCannotDraw,
+          message: 'Spectators cannot draw on tiles.',
+        );
+      }
+
+      final alreadyUndone = row['already_undone'] == true;
+      if (alreadyUndone) {
         // Ignore late in-flight segment belonging to an undone gesture.
         return;
       }
 
-      final existing = await Stroke.db.findFirstRow(
-        session,
-        where: (t) =>
-            t.roomId.equals(room.id!) &
-            t.participantId.equals(participant.id!) &
-            t.clientStrokeId.equals(strokeId),
+      // Single atomic insert (no pre-SELECT needed for the common path).
+      final insertedRows = await session.db.unsafeQuery(
+        '''
+        INSERT INTO "stroke" (
+          "roomId", "participantId", "tileIndex", "gestureId",
+          "clientStrokeId", "color", "width", "points", "createdAt"
+        )
+        VALUES (
+          @roomId, @participantId, @tileIndex, @gestureId,
+          @clientStrokeId, @color, @width, CAST(@points AS json), @createdAt
+        )
+        ON CONFLICT ("roomId", "participantId", "clientStrokeId") DO NOTHING
+        RETURNING "id", "createdAt"
+        ''',
+        parameters: QueryParameters.named({
+          'roomId': roomId,
+          'participantId': participantId,
+          'tileIndex': tileIndex,
+          'gestureId': gestureId,
+          'clientStrokeId': strokeId,
+          'color': normalizedColor,
+          'width': stroke.width,
+          'points': pointsJson,
+          'createdAt': now,
+        }),
         transaction: tx,
       );
-      if (existing != null) {
-        savedStroke = _toPublicStroke(existing);
-        return;
-      }
 
-      final inserted = await Stroke.db.insertRow(
-        session,
-        Stroke(
-          roomId: room.id!,
-          participantId: participant.id!,
+      if (insertedRows.isNotEmpty) {
+        final inserted = insertedRows.first.toColumnMap();
+        final createdAtRaw = inserted['createdAt'] as DateTime;
+        savedStroke = PublicStroke(
+          id: inserted['id'] as int,
           tileIndex: tileIndex,
           gestureId: gestureId,
           clientStrokeId: strokeId,
           color: normalizedColor,
           width: stroke.width,
           points: stroke.points,
-          createdAt: now,
-        ),
-        transaction: tx,
-      );
-      savedStroke = _toPublicStroke(inserted);
-      shouldBroadcast = true;
+          createdAt: createdAtRaw.isUtc ? createdAtRaw : createdAtRaw.toUtc(),
+        );
+        shouldBroadcast = true;
+      } else {
+        // Duplicate clientStrokeId retry: return existing row without rebroadcasting.
+        final existing = await Stroke.db.findFirstRow(
+          session,
+          where: (t) =>
+              t.roomId.equals(roomId) &
+              t.participantId.equals(participantId) &
+              t.clientStrokeId.equals(strokeId),
+          transaction: tx,
+        );
+        if (existing != null) {
+          savedStroke = _toPublicStroke(existing);
+        }
+      }
     });
+
+    if (expiredRoomToFinish != null) {
+      await _autoFinishIfExpired(session, expiredRoomToFinish!);
+      throw RoomException(
+        code: RoomErrorCode.timeUp,
+        message: "Time's up! Drawing is locked.",
+      );
+    }
 
     if (shouldBroadcast && savedStroke != null) {
       await session.messages.postMessage(

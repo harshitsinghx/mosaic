@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,6 +8,7 @@ import 'package:mosaic_client/mosaic_client.dart';
 
 import 'client.dart';
 import 'config/app_config.dart';
+import 'config/startup_routing.dart';
 import 'screens/home_screen.dart';
 import 'screens/host_game_screen.dart';
 import 'screens/host_lobby_screen.dart';
@@ -39,57 +43,89 @@ class MosaicApp extends StatelessWidget {
       title: 'Mosaic',
       debugShowCheckedModeBanner: false,
       theme: buildMosaicTheme(),
-      home: initialJoinCode != null && initialJoinCode!.isNotEmpty
-          ? JoinRoomScreen(initialCode: initialJoinCode)
-          : const _SessionBootstrapGate(),
+      // Always check saved session first so reloading a tab whose URL still
+      // contains `?code=...` resumes the player's or host's active room.
+      home: _SessionBootstrapGate(initialJoinCode: initialJoinCode),
     );
   }
 }
 
-/// Restores a saved host or player session on browser refresh, clearing invalid
-/// or expired sessions and returning to [HomeScreen] cleanly.
-class _SessionBootstrapGate extends StatefulWidget {
-  const _SessionBootstrapGate();
+/// Restores a saved host or player session on browser refresh (unless the URL
+/// explicitly points to a different room), retrying automatically on transient
+/// errors and clearing storage ONLY when the server declares it invalid.
+class _SessionBootstrapGate extends ConsumerStatefulWidget {
+  final String? initialJoinCode;
+
+  const _SessionBootstrapGate({this.initialJoinCode});
 
   @override
-  State<_SessionBootstrapGate> createState() => _SessionBootstrapGateState();
+  ConsumerState<_SessionBootstrapGate> createState() =>
+      _SessionBootstrapGateState();
 }
 
-class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
+class _SessionBootstrapGateState extends ConsumerState<_SessionBootstrapGate> {
   Widget? _resolvedHome;
   String? _retryError;
+  int _attempt = 0;
+  Timer? _retryTimer;
 
   @override
   void initState() {
     super.initState();
-    _restore();
+    unawaited(_restore());
+  }
+
+  @override
+  void dispose() {
+    _retryTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _restore() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+
+    if (!mounted) return;
     setState(() {
       _resolvedHome = null;
-      _retryError = null;
     });
 
     final saved = await SessionStorage.load();
     if (!mounted) return;
-    if (saved == null) {
+
+    final action = StartupAction.resolve(
+      saved: saved,
+      urlJoinCode: widget.initialJoinCode,
+    );
+
+    if (action.kind == StartupActionKind.openJoin) {
+      setState(
+        () => _resolvedHome = JoinRoomScreen(initialCode: action.joinCode),
+      );
+      return;
+    }
+
+    if (action.kind == StartupActionKind.openHome ||
+        action.savedSession == null) {
       setState(() => _resolvedHome = const HomeScreen());
       return;
     }
 
+    final sessionData = action.savedSession!;
+    final apiClient = ref.read(serverClientProvider);
+
     try {
-      if (saved.role == SavedSessionRole.host) {
-        final session = await client.room.resumeHost(
-          saved.joinCode,
-          saved.token,
+      if (sessionData.role == SavedSessionRole.host) {
+        final session = await apiClient.room.resumeHost(
+          sessionData.joinCode,
+          sessionData.token,
         );
         if (!mounted) return;
         if (session.state == RoomState.ended) {
           setState(
             () => _resolvedHome = RevealScreen(
               joinCode: session.joinCode,
-              token: saved.token,
+              token: sessionData.token,
               isHost: true,
               rows: session.snapshot.rows ?? 2,
               cols: session.snapshot.cols ?? 2,
@@ -102,7 +138,7 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
           setState(
             () => _resolvedHome = HostGameScreen(
               joinCode: session.joinCode,
-              hostToken: saved.token,
+              hostToken: sessionData.token,
               joinBaseUrl: session.joinBaseUrl,
               initialSnapshot: session.snapshot,
             ),
@@ -112,23 +148,23 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
         setState(
           () => _resolvedHome = HostLobbyScreen(
             resumedSession: session,
-            resumedHostToken: saved.token,
+            resumedHostToken: sessionData.token,
           ),
         );
         return;
       }
 
       // Player / spectator recovery.
-      final assignment = await client.room.getMyTile(
-        saved.joinCode,
-        saved.token,
+      final assignment = await apiClient.room.getMyTile(
+        sessionData.joinCode,
+        sessionData.token,
       );
       if (!mounted) return;
       if (assignment.state == RoomState.ended) {
         setState(
           () => _resolvedHome = RevealScreen(
             joinCode: assignment.joinCode,
-            token: saved.token,
+            token: sessionData.token,
             isHost: false,
             rows: assignment.rows ?? 2,
             cols: assignment.cols ?? 2,
@@ -142,7 +178,7 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
         setState(
           () => _resolvedHome = PlayerTileScreen(
             joinCode: assignment.joinCode,
-            playerToken: saved.token,
+            playerToken: sessionData.token,
             nickname: assignment.nickname,
             initialAssignment: assignment,
           ),
@@ -154,7 +190,7 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
         joinCode: assignment.joinCode,
         state: assignment.state,
         nickname: assignment.nickname,
-        playerToken: saved.token,
+        playerToken: sessionData.token,
         joinedAt: assignment.joinedAt,
         imageKey: assignment.imageKey,
         rows: assignment.rows,
@@ -175,21 +211,30 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
         setState(() => _resolvedHome = const HomeScreen());
         return;
       }
-      if (!mounted) return;
-      setState(() => _retryError = error.message);
+      _scheduleAutoRetry(error.message);
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _retryError = friendlyRoomError(error));
+      // Transient network error or server restart: NEVER clear session!
+      _scheduleAutoRetry(friendlyRoomError(error));
     }
   }
 
+  void _scheduleAutoRetry(String message) {
+    if (!mounted) return;
+    _attempt++;
+    final delaySeconds = math.min(8, 1 << math.min(_attempt - 1, 3));
+    setState(() => _retryError = message);
+    _retryTimer?.cancel();
+    _retryTimer = Timer(Duration(seconds: delaySeconds), _restore);
+  }
+
+  /// Clears saved session ONLY when the server definitively rejects it.
   static bool _isPermanentSessionError(RoomErrorCode code) =>
       code == RoomErrorCode.roomNotFound ||
       code == RoomErrorCode.unauthorized ||
-      code == RoomErrorCode.roomEnded ||
       code == RoomErrorCode.invalidCode;
 
   Future<void> _skipToHome() async {
+    _retryTimer?.cancel();
     await SessionStorage.clear();
     if (!mounted) return;
     setState(() {
@@ -217,17 +262,19 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
                     children: [
                       const MosaicWordmark(markSize: 36, fontSize: 28),
                       const SizedBox(height: 22),
-                      if (_retryError == null) ...[
-                        const CircularProgressIndicator(
-                          strokeWidth: 3.5,
-                          color: MosaicColors.coral,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Rejoining your room…',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ] else ...[
+                      const CircularProgressIndicator(
+                        strokeWidth: 3.5,
+                        color: MosaicColors.coral,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        _retryError == null
+                            ? 'Rejoining your room…'
+                            : 'Reconnecting…',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      if (_retryError != null) ...[
+                        const SizedBox(height: 8),
                         Text(
                           _retryError!,
                           textAlign: TextAlign.center,
@@ -235,11 +282,14 @@ class _SessionBootstrapGateState extends State<_SessionBootstrapGate> {
                         ),
                         const SizedBox(height: 18),
                         MosaicButton(
-                          label: 'Retry',
+                          label: 'Retry Now',
                           icon: Icons.refresh_rounded,
                           backgroundColor: MosaicColors.cobalt,
                           expand: true,
-                          onPressed: _restore,
+                          onPressed: () {
+                            _attempt = 0;
+                            unawaited(_restore());
+                          },
                         ),
                         const SizedBox(height: 10),
                         MosaicButton(

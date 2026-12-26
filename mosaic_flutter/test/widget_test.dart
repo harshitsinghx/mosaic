@@ -7,6 +7,7 @@ import 'package:mosaic/config/drawing_palette.dart';
 import 'package:mosaic/config/game_pictures.dart';
 import 'package:mosaic/config/image_pixel_sampler.dart';
 import 'package:mosaic/config/round_timer.dart';
+import 'package:mosaic/config/startup_routing.dart';
 import 'package:mosaic/state/session_storage.dart';
 import 'package:mosaic/state/session_storage_backend.dart';
 
@@ -298,6 +299,60 @@ void main() {
       expect(RoundTimer.format(const Duration(seconds: 90)), '1:30');
       expect(RoundTimer.format(const Duration(seconds: 7)), '0:07');
       expect(RoundTimer.format(const Duration(seconds: -5)), '0:00');
+    });
+  });
+
+  group('StartupAction.resolve', () {
+    const savedPlayer = SavedMosaicSession(
+      role: SavedSessionRole.player,
+      joinCode: 'ABC234',
+      token: 'player-tok',
+      nickname: 'Alice',
+    );
+
+    test('saved session wins when URL ?code= matches (case-insensitive)', () {
+      final action = StartupAction.resolve(
+        saved: savedPlayer,
+        urlJoinCode: ' abc234 ',
+      );
+      expect(action.kind, StartupActionKind.resumeSaved);
+      expect(action.savedSession, savedPlayer);
+    });
+
+    test('saved session resumes when URL has no ?code=', () {
+      final action = StartupAction.resolve(
+        saved: savedPlayer,
+        urlJoinCode: null,
+      );
+      expect(action.kind, StartupActionKind.resumeSaved);
+      expect(action.savedSession, savedPlayer);
+    });
+
+    test('URL ?code= for a DIFFERENT room opens Join form', () {
+      final action = StartupAction.resolve(
+        saved: savedPlayer,
+        urlJoinCode: 'xyz789',
+      );
+      expect(action.kind, StartupActionKind.openJoin);
+      expect(action.joinCode, 'XYZ789');
+      expect(action.savedSession, isNull);
+    });
+
+    test('no saved session with ?code= opens Join form', () {
+      final action = StartupAction.resolve(
+        saved: null,
+        urlJoinCode: 'k7m9pq',
+      );
+      expect(action.kind, StartupActionKind.openJoin);
+      expect(action.joinCode, 'K7M9PQ');
+    });
+
+    test('no saved session without ?code= opens Home', () {
+      final action = StartupAction.resolve(
+        saved: null,
+        urlJoinCode: '',
+      );
+      expect(action.kind, StartupActionKind.openHome);
     });
   });
 }
