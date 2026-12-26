@@ -10,6 +10,7 @@ fields:
   color: String
   width: double
   points: List<StrokePoint>
+  fillData: String?
   createdAt: DateTime, default=now
 indexes:
   stroke_room_tile_id_idx:

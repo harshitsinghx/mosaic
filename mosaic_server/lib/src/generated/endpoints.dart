@@ -674,6 +674,39 @@ class Endpoints extends _is.EndpointDispatch {
                 params['code'],
               ),
         ),
+        'submitStrokes': _is.MethodStreamConnector(
+          name: 'submitStrokes',
+          params: {
+            'code': _is.ParameterDescription(
+              name: 'code',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+            'playerToken': _is.ParameterDescription(
+              name: 'playerToken',
+              type: _is.getType<String>(),
+              nullable: false,
+            ),
+          },
+          streamParams: {
+            'strokes': _is.StreamParameterDescription<_iinrro0l.StrokeInput>(
+              name: 'strokes',
+              nullable: false,
+            ),
+          },
+          returnType: _is.MethodStreamReturnType.streamType,
+          call:
+              (
+                _is.Session session,
+                Map<String, dynamic> params,
+                Map<String, Stream> streamParams,
+              ) => (endpoints['room'] as _i2wguerc.RoomEndpoint).submitStrokes(
+                session,
+                params['code'],
+                params['playerToken'],
+                streamParams['strokes']!.cast<_iinrro0l.StrokeInput>(),
+              ),
+        ),
         'watchDrawing': _is.MethodStreamConnector(
           name: 'watchDrawing',
           params: {

@@ -26,5 +26,6 @@ room:
   - getMyTile:
   - watchRoom:
   - addStroke:
+  - submitStrokes:
   - undoGesture:
   - watchDrawing:

@@ -6,6 +6,7 @@ import 'package:serverpod/serverpod.dart';
 import '../generated/protocol.dart';
 import 'room_images.dart';
 import 'room_utils.dart';
+import 'stroke_batcher.dart';
 import 'stroke_rules.dart';
 
 /// Manages same-room party game lobbies: creating rooms, joining (including
@@ -860,28 +861,115 @@ class RoomEndpoint extends Endpoint {
       );
     }
 
+    return _persistAndBroadcastStroke(
+      session,
+      normalizedCode: normalizedCode,
+      cleanedToken: cleanedToken,
+      stroke: stroke,
+    );
+  }
+
+  /// Persistent single-connection input stream for live drawing uploads.
+  ///
+  /// Eliminates per-segment HTTP/RPC dispatch, header parsing, and session-log
+  /// database writes while keeping every server check (token, room state,
+  /// `endsAt + 1s`, tile ownership, undo tombstones, and duplicate idempotency)
+  /// inside the same single atomic CTE query as [addStroke].
+  ///
+  /// Yields the acknowledged `clientStrokeId` (or `undone:<clientStrokeId>`
+  /// when the gesture was already undone) in strict per-player arrival order.
+  Stream<String> submitStrokes(
+    Session session,
+    String code,
+    String playerToken,
+    Stream<StrokeInput> strokes,
+  ) async* {
+    final normalizedCode = RoomUtils.normalizeJoinCode(code);
+    if (!RoomUtils.isValidJoinCode(normalizedCode)) {
+      throw RoomException(
+        code: RoomErrorCode.invalidCode,
+        message: 'Enter a valid 6-character room code.',
+      );
+    }
+
+    final cleanedToken = playerToken.trim();
+    if (cleanedToken.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Player session is invalid.',
+      );
+    }
+
+    await for (final input in strokes) {
+      final validationError = StrokeRules.validate(input);
+      if (validationError != null) {
+        throw RoomException(
+          code: RoomErrorCode.invalidStroke,
+          message: validationError,
+        );
+      }
+
+      final outcome = await StrokeWriteBatcher.enqueue(
+        session,
+        normalizedCode: normalizedCode,
+        cleanedToken: cleanedToken,
+        stroke: input,
+      );
+
+      if (outcome.isExpired) {
+        final expiredRoom = await Room.db.findById(session, outcome.roomId);
+        if (expiredRoom != null) {
+          await _autoFinishIfExpired(session, expiredRoom);
+        }
+        throw RoomException(
+          code: RoomErrorCode.timeUp,
+          message: "Time's up! Drawing is locked.",
+        );
+      }
+
+      if (outcome.shouldBroadcast && outcome.stroke != null) {
+        await session.messages.postMessage(
+          StrokeRules.drawChannel(normalizedCode),
+          DrawingEvent(
+            type: DrawingEventType.stroke,
+            stroke: outcome.stroke,
+          ),
+        );
+      }
+
+      final strokeId = input.clientStrokeId.trim();
+      yield outcome.alreadyUndone ? 'undone:$strokeId' : strokeId;
+    }
+  }
+
+  Future<PublicStroke?> _persistAndBroadcastStroke(
+    Session session, {
+    required String normalizedCode,
+    required String cleanedToken,
+    required StrokeInput stroke,
+  }) async {
     final gestureId = stroke.gestureId.trim();
     final strokeId = stroke.clientStrokeId.trim();
     final normalizedColor = StrokeRules.normalizeColor(stroke.color);
     final now = DateTime.now().toUtc();
+    final graceCutoff = now.subtract(RoomImages.strokeGracePeriod);
+    final fillData = stroke.fillData;
     final pointsJson = jsonEncode(
       stroke.points.map((p) => p.toJson()).toList(),
     );
 
-    PublicStroke? savedStroke;
-    var shouldBroadcast = false;
-    Room? expiredRoomToFinish;
-
-    await session.db.transaction((tx) async {
-      // Single round-trip verifies room, participant, tile, and undo tombstone
-      // using FOR SHARE on room so multiple players draw in parallel while
-      // undoGesture / finishRoom / removePlayer stay strictly serialized.
-      final authRows = await session.db.unsafeQuery(
-        '''
-        SELECT r."id", r."joinCode", r."state", r."createdAt", r."hostToken",
-               r."imageKey", r."rows", r."cols", r."startedAt",
-               r."durationSeconds", r."endsAt", r."endedAt",
-               p."id" AS participant_id, p."token" AS participant_token,
+    // Single atomic CTE query: verifies room, state, timer cutoff, player
+    // token, tile assignment, and undo tombstone under FOR SHARE OF r, and
+    // inserts the stroke in the SAME database round-trip (eliminating explicit
+    // BEGIN / SELECT / INSERT / COMMIT overhead on the hot drawing path).
+    final rows = await session.db.unsafeQuery(
+      '''
+      WITH auth AS (
+        SELECT r."id" AS room_id,
+               r."state" AS room_state,
+               r."endsAt" AS ends_at,
+               p."id" AS participant_id,
+               p."token" AS participant_token,
                p."tileIndex" AS tile_index,
                EXISTS (
                  SELECT 1 FROM "undone_gesture" ug
@@ -894,155 +982,123 @@ class RoomEndpoint extends Endpoint {
           ON p."roomId" = r."id" AND p."token" = @token
         WHERE r."joinCode" = @joinCode
         FOR SHARE OF r
-        ''',
-        parameters: QueryParameters.named({
-          'joinCode': normalizedCode,
-          'token': cleanedToken,
-          'gestureId': gestureId,
-        }),
-        transaction: tx,
-      );
-
-      if (authRows.isEmpty) {
-        throw RoomException(
-          code: RoomErrorCode.roomNotFound,
-          message: 'Room "$normalizedCode" was not found.',
-        );
-      }
-
-      final row = authRows.first.toColumnMap();
-      final roomStateName = row['state'] as String;
-      final roomState = RoomState.fromJson(roomStateName);
-      if (roomState == RoomState.waiting) {
-        throw RoomException(
-          code: RoomErrorCode.roomNotWaiting,
-          message: 'The game has not started yet.',
-        );
-      }
-      if (roomState == RoomState.ended) {
-        throw RoomException(
-          code: RoomErrorCode.roomEnded,
-          message: 'This game has already ended.',
-        );
-      }
-
-      final endsAtRaw = row['endsAt'];
-      final endsAt = endsAtRaw is DateTime
-          ? (endsAtRaw.isUtc ? endsAtRaw : endsAtRaw.toUtc())
-          : null;
-      final roomId = row['id'] as int;
-
-      if (endsAt != null &&
-          now.isAfter(endsAt.add(RoomImages.strokeGracePeriod))) {
-        expiredRoomToFinish = Room(
-          id: roomId,
-          joinCode: row['joinCode'] as String,
-          state: roomState,
-          createdAt: (row['createdAt'] as DateTime).toUtc(),
-          hostToken: row['hostToken'] as String,
-          imageKey: row['imageKey'] as String?,
-          rows: row['rows'] as int?,
-          cols: row['cols'] as int?,
-          startedAt: (row['startedAt'] as DateTime?)?.toUtc(),
-          durationSeconds: row['durationSeconds'] as int?,
-          endsAt: endsAt,
-          endedAt: (row['endedAt'] as DateTime?)?.toUtc(),
-        );
-        return;
-      }
-
-      final participantId = row['participant_id'] as int?;
-      final participantToken = row['participant_token'] as String?;
-      if (participantId == null ||
-          participantToken == null ||
-          !RoomUtils.constantTimeEquals(participantToken, cleanedToken)) {
-        throw RoomException(
-          code: RoomErrorCode.unauthorized,
-          message: 'Player session is invalid.',
-        );
-      }
-
-      final tileIndex = row['tile_index'] as int?;
-      if (tileIndex == null) {
-        throw RoomException(
-          code: RoomErrorCode.spectatorCannotDraw,
-          message: 'Spectators cannot draw on tiles.',
-        );
-      }
-
-      final alreadyUndone = row['already_undone'] == true;
-      if (alreadyUndone) {
-        // Ignore late in-flight segment belonging to an undone gesture.
-        return;
-      }
-
-      // Single atomic insert (no pre-SELECT needed for the common path).
-      final insertedRows = await session.db.unsafeQuery(
-        '''
+      ),
+      ins AS (
         INSERT INTO "stroke" (
           "roomId", "participantId", "tileIndex", "gestureId",
-          "clientStrokeId", "color", "width", "points", "createdAt"
+          "clientStrokeId", "color", "width", "points", "fillData", "createdAt"
         )
-        VALUES (
-          @roomId, @participantId, @tileIndex, @gestureId,
-          @clientStrokeId, @color, @width, CAST(@points AS json), @createdAt
-        )
+        SELECT
+          a.room_id, a.participant_id, a.tile_index, @gestureId,
+          @clientStrokeId, @color, @width, CAST(@points AS json), @fillData, @createdAt
+        FROM auth a
+        WHERE a.room_state = 'live'
+          AND (a.ends_at IS NULL OR a.ends_at >= @graceCutoff)
+          AND a.participant_id IS NOT NULL
+          AND a.tile_index IS NOT NULL
+          AND NOT a.already_undone
         ON CONFLICT ("roomId", "participantId", "clientStrokeId") DO NOTHING
         RETURNING "id", "createdAt"
-        ''',
-        parameters: QueryParameters.named({
-          'roomId': roomId,
-          'participantId': participantId,
-          'tileIndex': tileIndex,
-          'gestureId': gestureId,
-          'clientStrokeId': strokeId,
-          'color': normalizedColor,
-          'width': stroke.width,
-          'points': pointsJson,
-          'createdAt': now,
-        }),
-        transaction: tx,
+      )
+      SELECT
+        a.room_id, a.room_state, a.ends_at, a.participant_id,
+        a.participant_token, a.tile_index, a.already_undone,
+        i."id" AS inserted_id, i."createdAt" AS inserted_created_at
+      FROM auth a
+      LEFT JOIN ins i ON true
+      ''',
+      parameters: QueryParameters.named({
+        'joinCode': normalizedCode,
+        'token': cleanedToken,
+        'gestureId': gestureId,
+        'clientStrokeId': strokeId,
+        'color': normalizedColor,
+        'width': stroke.width,
+        'points': pointsJson,
+        'fillData': fillData,
+        'createdAt': now,
+        'graceCutoff': graceCutoff,
+      }),
+    );
+
+    if (rows.isEmpty) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotFound,
+        message: 'Room "$normalizedCode" was not found.',
       );
+    }
 
-      if (insertedRows.isNotEmpty) {
-        final inserted = insertedRows.first.toColumnMap();
-        final createdAtRaw = inserted['createdAt'] as DateTime;
-        savedStroke = PublicStroke(
-          id: inserted['id'] as int,
-          tileIndex: tileIndex,
-          gestureId: gestureId,
-          clientStrokeId: strokeId,
-          color: normalizedColor,
-          width: stroke.width,
-          points: stroke.points,
-          createdAt: createdAtRaw.isUtc ? createdAtRaw : createdAtRaw.toUtc(),
-        );
-        shouldBroadcast = true;
-      } else {
-        // Duplicate clientStrokeId retry: return existing row without rebroadcasting.
-        final existing = await Stroke.db.findFirstRow(
-          session,
-          where: (t) =>
-              t.roomId.equals(roomId) &
-              t.participantId.equals(participantId) &
-              t.clientStrokeId.equals(strokeId),
-          transaction: tx,
-        );
-        if (existing != null) {
-          savedStroke = _toPublicStroke(existing);
-        }
+    final row = rows.first.toColumnMap();
+    final roomId = row['room_id'] as int;
+    final roomState = RoomState.fromJson(row['room_state'] as String);
+
+    if (roomState == RoomState.waiting) {
+      throw RoomException(
+        code: RoomErrorCode.roomNotWaiting,
+        message: 'The game has not started yet.',
+      );
+    }
+    if (roomState == RoomState.ended) {
+      throw RoomException(
+        code: RoomErrorCode.roomEnded,
+        message: 'This game has already ended.',
+      );
+    }
+
+    final endsAtRaw = row['ends_at'];
+    final endsAt = endsAtRaw is DateTime
+        ? (endsAtRaw.isUtc ? endsAtRaw : endsAtRaw.toUtc())
+        : null;
+    if (endsAt != null &&
+        now.isAfter(endsAt.add(RoomImages.strokeGracePeriod))) {
+      final expiredRoom = await Room.db.findById(session, roomId);
+      if (expiredRoom != null) {
+        await _autoFinishIfExpired(session, expiredRoom);
       }
-    });
-
-    if (expiredRoomToFinish != null) {
-      await _autoFinishIfExpired(session, expiredRoomToFinish!);
       throw RoomException(
         code: RoomErrorCode.timeUp,
         message: "Time's up! Drawing is locked.",
       );
     }
 
-    if (shouldBroadcast && savedStroke != null) {
+    final participantId = row['participant_id'] as int?;
+    final participantToken = row['participant_token'] as String?;
+    if (participantId == null ||
+        participantToken == null ||
+        !RoomUtils.constantTimeEquals(participantToken, cleanedToken)) {
+      throw RoomException(
+        code: RoomErrorCode.unauthorized,
+        message: 'Player session is invalid.',
+      );
+    }
+
+    final tileIndex = row['tile_index'] as int?;
+    if (tileIndex == null) {
+      throw RoomException(
+        code: RoomErrorCode.spectatorCannotDraw,
+        message: 'Spectators cannot draw on tiles.',
+      );
+    }
+
+    if (row['already_undone'] == true) {
+      // Ignore late in-flight segment belonging to an undone gesture.
+      return null;
+    }
+
+    final insertedId = row['inserted_id'] as int?;
+    if (insertedId != null) {
+      final createdAtRaw = row['inserted_created_at'] as DateTime;
+      final savedStroke = PublicStroke(
+        id: insertedId,
+        tileIndex: tileIndex,
+        gestureId: gestureId,
+        clientStrokeId: strokeId,
+        color: normalizedColor,
+        width: stroke.width,
+        points: stroke.points,
+        fillData: fillData,
+        createdAt: createdAtRaw.isUtc ? createdAtRaw : createdAtRaw.toUtc(),
+      );
       await session.messages.postMessage(
         StrokeRules.drawChannel(normalizedCode),
         DrawingEvent(
@@ -1050,8 +1106,18 @@ class RoomEndpoint extends Endpoint {
           stroke: savedStroke,
         ),
       );
+      return savedStroke;
     }
-    return savedStroke;
+
+    // Duplicate clientStrokeId retry: return existing row without rebroadcasting.
+    final existing = await Stroke.db.findFirstRow(
+      session,
+      where: (t) =>
+          t.roomId.equals(roomId) &
+          t.participantId.equals(participantId) &
+          t.clientStrokeId.equals(strokeId),
+    );
+    return existing != null ? _toPublicStroke(existing) : null;
   }
 
   /// Verifies [playerToken], records an idempotent tombstone for [gestureId],
@@ -1417,6 +1483,7 @@ class RoomEndpoint extends Endpoint {
     color: stroke.color,
     width: stroke.width,
     points: stroke.points,
+    fillData: stroke.fillData,
     createdAt: stroke.createdAt,
   );
 

@@ -26,6 +26,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
     required this.color,
     required this.width,
     required this.points,
+    this.fillData,
     DateTime? createdAt,
   }) : gestureId = gestureId ?? 'legacy',
        createdAt = createdAt ?? DateTime.now();
@@ -40,6 +41,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
+    String? fillData,
     DateTime? createdAt,
   }) = _StrokeImpl;
 
@@ -56,6 +58,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
       points: _ixi75cy0.Protocol().deserialize<List<_im9ueh85.StrokePoint>>(
         jsonSerialization['points'],
       ),
+      fillData: jsonSerialization['fillData'] as String?,
       createdAt: jsonSerialization['createdAt'] == null
           ? null
           : _is.DateTimeJsonExtension.fromJson(jsonSerialization['createdAt']),
@@ -85,6 +88,8 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
 
   List<_im9ueh85.StrokePoint> points;
 
+  String? fillData;
+
   DateTime createdAt;
 
   @override
@@ -103,6 +108,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
+    String? fillData,
     DateTime? createdAt,
   });
   @override
@@ -118,6 +124,7 @@ abstract class Stroke implements _is.TableRow<int?>, _is.ProtocolSerialization {
       'color': color,
       'width': width,
       'points': points.toJson(valueToJson: (v) => v.toJson()),
+      if (fillData != null) 'fillData': fillData,
       'createdAt': createdAt.toJson(),
     };
   }
@@ -168,6 +175,7 @@ class _StrokeImpl extends Stroke {
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
+    String? fillData,
     DateTime? createdAt,
   }) : super._(
          id: id,
@@ -179,6 +187,7 @@ class _StrokeImpl extends Stroke {
          color: color,
          width: width,
          points: points,
+         fillData: fillData,
          createdAt: createdAt,
        );
 
@@ -196,6 +205,7 @@ class _StrokeImpl extends Stroke {
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
+    Object? fillData = _Undefined,
     DateTime? createdAt,
   }) {
     return Stroke(
@@ -208,6 +218,7 @@ class _StrokeImpl extends Stroke {
       color: color ?? this.color,
       width: width ?? this.width,
       points: points ?? this.points.map((e0) => e0.copyWith()).toList(),
+      fillData: fillData is String? ? fillData : this.fillData,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -258,6 +269,11 @@ class StrokeUpdateTable extends _is.UpdateTable<StrokeTable> {
     value,
   );
 
+  _is.ColumnValue<String, String> fillData(String? value) => _is.ColumnValue(
+    table.fillData,
+    value,
+  );
+
   _is.ColumnValue<DateTime, DateTime> createdAt(DateTime value) =>
       _is.ColumnValue(
         table.createdAt,
@@ -301,6 +317,10 @@ class StrokeTable extends _is.Table<int?> {
       'points',
       this,
     );
+    fillData = _is.ColumnString(
+      'fillData',
+      this,
+    );
     createdAt = _is.ColumnDateTime(
       'createdAt',
       this,
@@ -326,6 +346,8 @@ class StrokeTable extends _is.Table<int?> {
 
   late final _is.ColumnSerializable<List<_im9ueh85.StrokePoint>> points;
 
+  late final _is.ColumnString fillData;
+
   late final _is.ColumnDateTime createdAt;
 
   @override
@@ -339,6 +361,7 @@ class StrokeTable extends _is.Table<int?> {
     color,
     width,
     points,
+    fillData,
     createdAt,
   ];
 }

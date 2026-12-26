@@ -1059,6 +1059,43 @@ class _RoomEndpoint {
     });
   }
 
+  _ida.Stream<String> submitStrokes(
+    _ist.TestSessionBuilder sessionBuilder,
+    String code,
+    String playerToken,
+    _ida.Stream<_iinrro0l.StrokeInput> strokes,
+  ) {
+    var _localTestStreamManager = _ist.TestStreamManager<String>();
+    _ist.callStreamFunctionAndHandleExceptions(
+      () async {
+        var _localUniqueSession =
+            (sessionBuilder as _ist.InternalTestSessionBuilder).internalBuild(
+              endpoint: 'room',
+              method: 'submitStrokes',
+            );
+        var _localCallContext = await _endpointDispatch
+            .getMethodStreamCallContext(
+              createSessionCallback: (_) => _localUniqueSession,
+              endpointPath: 'room',
+              methodName: 'submitStrokes',
+              arguments: {
+                'code': code,
+                'playerToken': playerToken,
+              },
+              requestedInputStreams: ['strokes'],
+              serializationManager: _serializationManager,
+            );
+        await _localTestStreamManager.callStreamMethod(
+          _localCallContext,
+          _localUniqueSession,
+          {'strokes': strokes},
+        );
+      },
+      _localTestStreamManager.outputStreamController,
+    );
+    return _localTestStreamManager.outputStreamController.stream;
+  }
+
   _ida.Future<bool> undoGesture(
     _ist.TestSessionBuilder sessionBuilder,
     String code,

@@ -24,6 +24,7 @@ abstract class PublicStroke
     required this.color,
     required this.width,
     required this.points,
+    this.fillData,
     required this.createdAt,
   });
 
@@ -35,6 +36,7 @@ abstract class PublicStroke
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
+    String? fillData,
     required DateTime createdAt,
   }) = _PublicStrokeImpl;
 
@@ -49,6 +51,7 @@ abstract class PublicStroke
       points: _is3fi0ba.Protocol().deserialize<List<_im9ueh85.StrokePoint>>(
         jsonSerialization['points'],
       ),
+      fillData: jsonSerialization['fillData'] as String?,
       createdAt: _isc.DateTimeJsonExtension.fromJson(
         jsonSerialization['createdAt'],
       ),
@@ -69,6 +72,8 @@ abstract class PublicStroke
 
   List<_im9ueh85.StrokePoint> points;
 
+  String? fillData;
+
   DateTime createdAt;
 
   /// Returns a shallow copy of this [PublicStroke]
@@ -82,6 +87,7 @@ abstract class PublicStroke
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
+    String? fillData,
     DateTime? createdAt,
   });
   @override
@@ -95,6 +101,7 @@ abstract class PublicStroke
       'color': color,
       'width': width,
       'points': points.toJson(valueToJson: (v) => v.toJson()),
+      if (fillData != null) 'fillData': fillData,
       'createdAt': createdAt.toJson(),
     };
   }
@@ -110,6 +117,7 @@ abstract class PublicStroke
       'color': color,
       'width': width,
       'points': points.toJson(valueToJson: (v) => v.toJsonForProtocol()),
+      if (fillData != null) 'fillData': fillData,
       'createdAt': createdAt.toJson(),
     };
   }
@@ -120,6 +128,8 @@ abstract class PublicStroke
   }
 }
 
+class _Undefined {}
+
 class _PublicStrokeImpl extends PublicStroke {
   _PublicStrokeImpl({
     required int id,
@@ -129,6 +139,7 @@ class _PublicStrokeImpl extends PublicStroke {
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
+    String? fillData,
     required DateTime createdAt,
   }) : super._(
          id: id,
@@ -138,6 +149,7 @@ class _PublicStrokeImpl extends PublicStroke {
          color: color,
          width: width,
          points: points,
+         fillData: fillData,
          createdAt: createdAt,
        );
 
@@ -153,6 +165,7 @@ class _PublicStrokeImpl extends PublicStroke {
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
+    Object? fillData = _Undefined,
     DateTime? createdAt,
   }) {
     return PublicStroke(
@@ -163,6 +176,7 @@ class _PublicStrokeImpl extends PublicStroke {
       color: color ?? this.color,
       width: width ?? this.width,
       points: points ?? this.points.map((e0) => e0.copyWith()).toList(),
+      fillData: fillData is String? ? fillData : this.fillData,
       createdAt: createdAt ?? this.createdAt,
     );
   }

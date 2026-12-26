@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mosaic_client/mosaic_client.dart';
 
 import '../config/drawing_palette.dart';
+import '../config/fill_bucket.dart';
 import '../config/game_pictures.dart';
 import '../config/image_pixel_sampler.dart';
 import '../config/round_timer.dart';
@@ -43,7 +44,7 @@ class PlayerTileScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
-  static const Duration _segmentFlushInterval = Duration(milliseconds: 50);
+  static const Duration _segmentFlushInterval = Duration(milliseconds: 80);
   static const int _maxConcurrentSends = 4;
   static const double _minPointDistance = 0.002;
   static const int _maxSegmentPoints = 200;
@@ -59,6 +60,8 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   List<String> _recentPickedColors = const [];
   bool _isEraser = false;
   bool _isEyedropper = false;
+  bool _isBucket = false;
+  bool _isFilling = false;
   bool _isPickingColor = false;
   double _selectedWidth = DrawingPalette.brushSizes[1].width;
   bool _showGuide = true;
@@ -75,6 +78,11 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   final List<RenderStroke> _pendingStrokes = [];
   final Set<String> _localUndoneGestures = {};
   final Queue<({StrokeInput input, String pendingKey})> _sendQueue = Queue();
+  final Map<String, String> _pendingStreamAcks = {};
+  StreamController<StrokeInput>? _strokeOutCtrl;
+  StreamSubscription<String>? _strokeAckSub;
+  Timer? _strokeReconnectTimer;
+  bool _strokeStreamReady = false;
   int _inFlightSends = 0;
   String? _sendError;
 
@@ -93,6 +101,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       _initialServerOffset = RoundTimer.computeServerOffset(
         serverNow: initial.serverNow,
       );
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openStrokeStream());
     } else {
       unawaited(_fetchMyTile());
     }
@@ -101,7 +110,111 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
   @override
   void dispose() {
     _flushTimer?.cancel();
+    _closeStrokeStream();
     super.dispose();
+  }
+
+  void _openStrokeStream() {
+    if (!mounted || _timeLocked || _strokeStreamReady) return;
+    final assignment = _assignment;
+    if (assignment == null ||
+        assignment.isSpectator ||
+        assignment.tileIndex == null) {
+      return;
+    }
+
+    _strokeReconnectTimer?.cancel();
+    _strokeReconnectTimer = null;
+
+    final ctrl = StreamController<StrokeInput>();
+    try {
+      final ackStream = ref
+          .read(serverClientProvider)
+          .room
+          .submitStrokes(widget.joinCode, widget.playerToken, ctrl.stream);
+      _strokeOutCtrl = ctrl;
+      _strokeStreamReady = true;
+      _strokeAckSub = ackStream.listen(
+        (ack) {
+          if (!mounted) return;
+          final isUndone = ack.startsWith('undone:');
+          final cleanId = isUndone ? ack.substring(7) : ack;
+          final pendingKey = _pendingStreamAcks.remove(cleanId);
+          if (pendingKey == null) return;
+          if (isUndone) {
+            setState(() {
+              _pendingStrokes.removeWhere((s) => s.key == pendingKey);
+            });
+          } else {
+            // Keep pending overlay briefly if watchDrawing hasn't flushed this
+            // frame yet so the player never sees a 1-frame stroke blink.
+            Timer(const Duration(milliseconds: 60), () {
+              if (!mounted) return;
+              setState(() {
+                _pendingStrokes.removeWhere((s) => s.key == pendingKey);
+              });
+            });
+          }
+        },
+        onError: (Object error) {
+          if (!mounted) return;
+          _handleStrokeStreamError(error);
+        },
+        onDone: () {
+          if (!mounted) return;
+          _closeStrokeStream();
+          if (!_timeLocked && !_navigatedToReveal) {
+            _scheduleStrokeStreamReconnect();
+          }
+        },
+        cancelOnError: true,
+      );
+    } catch (_) {
+      unawaited(ctrl.close());
+      _strokeOutCtrl = null;
+      _strokeStreamReady = false;
+    }
+  }
+
+  void _handleStrokeStreamError(Object error) {
+    _closeStrokeStream();
+    if (error is RoomException) {
+      if (error.code == RoomErrorCode.unauthorized) {
+        unawaited(_handleRemovedOrInvalid(error.message));
+        return;
+      }
+      if (error.code == RoomErrorCode.timeUp ||
+          error.code == RoomErrorCode.roomEnded) {
+        setState(() {
+          _timeLocked = true;
+          _pendingStrokes.clear();
+          _pendingStreamAcks.clear();
+        });
+        return;
+      }
+    }
+    _scheduleStrokeStreamReconnect();
+  }
+
+  void _scheduleStrokeStreamReconnect() {
+    if (!mounted || _timeLocked || _navigatedToReveal) return;
+    _strokeReconnectTimer?.cancel();
+    _strokeReconnectTimer = Timer(
+      const Duration(seconds: 1),
+      _openStrokeStream,
+    );
+  }
+
+  void _closeStrokeStream() {
+    _strokeStreamReady = false;
+    _strokeReconnectTimer?.cancel();
+    _strokeReconnectTimer = null;
+    final sub = _strokeAckSub;
+    _strokeAckSub = null;
+    if (sub != null) unawaited(sub.cancel());
+    final ctrl = _strokeOutCtrl;
+    _strokeOutCtrl = null;
+    if (ctrl != null && !ctrl.isClosed) unawaited(ctrl.close());
   }
 
   Future<void> _fetchMyTile() async {
@@ -132,6 +245,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
         );
         _isLoading = false;
       });
+      _openStrokeStream();
     } on RoomException catch (error) {
       if (!mounted) return;
       if (error.code == RoomErrorCode.unauthorized ||
@@ -229,6 +343,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
           hex,
         );
         _isEraser = false;
+        _isBucket = false;
         _isEyedropper = false;
         _isPickingColor = false;
         _sendError = null;
@@ -240,6 +355,98 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
         _isPickingColor = false;
         _sendError = 'Could not read colour from the picture.';
       });
+    }
+  }
+
+  Future<void> _applyFillAt({
+    required Offset localPosition,
+    required Size size,
+    required int tileIndex,
+    required List<RenderStroke> currentStrokes,
+  }) async {
+    if (_isFilling || _timeLocked) return;
+    final fillColor = _selectedColor.trim().toUpperCase();
+    final normalized = DrawingPalette.normalizePoint(
+      localPosition: localPosition,
+      size: size,
+    );
+
+    setState(() {
+      _isFilling = true;
+      _sendError = null;
+    });
+
+    try {
+      // Snapshot ONLY drawn strokes/erasers/fills (never the faint guide).
+      final snapshots = [
+        for (final s in currentStrokes)
+          FillStrokeSnapshot(
+            color: s.color,
+            width: s.width,
+            points: [for (final p in s.points) (x: p.x, y: p.y)],
+            fillData: s.fillData,
+          ),
+      ];
+
+      final fillData = await FillBucket.computeFillAsync(
+        strokes: snapshots,
+        seedX: normalized.x,
+        seedY: normalized.y,
+        fillHexColor: fillColor,
+      );
+      if (!mounted || fillData == null || _timeLocked) return;
+
+      _strokeCounter++;
+      final gestureId =
+          'f-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-$_strokeCounter';
+      final clientStrokeId = '${gestureId}_0';
+      final pendingKey = '$tileIndex:$clientStrokeId';
+      final seedPoint = StrokePoint(x: normalized.x, y: normalized.y);
+
+      final renderFill = RenderStroke(
+        key: pendingKey,
+        gestureId: gestureId,
+        color: fillColor,
+        width: _selectedWidth,
+        points: [seedPoint],
+        fillData: fillData,
+      );
+
+      setState(() {
+        _pendingStrokes.add(renderFill);
+      });
+
+      final input = StrokeInput(
+        gestureId: gestureId,
+        clientStrokeId: clientStrokeId,
+        color: fillColor,
+        width: _selectedWidth,
+        points: [seedPoint],
+        fillData: fillData,
+      );
+
+      // Enqueue strictly behind any pending strokes on the same FIFO stream.
+      final streamCtrl = _strokeOutCtrl;
+      if (_strokeStreamReady && streamCtrl != null && !streamCtrl.isClosed) {
+        _pendingStreamAcks[clientStrokeId] = pendingKey;
+        streamCtrl.add(input);
+      } else {
+        // RPC fallback: wait briefly for any in-flight strokes so pending
+        // strokes are always ordered before the fill in PostgreSQL.
+        while (_inFlightSends > 0 || _sendQueue.isNotEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          if (!mounted) return;
+        }
+        if (_localUndoneGestures.contains(gestureId)) return;
+        await _sendSegment(input, pendingKey);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _sendError = 'Could not fill that area.');
+    } finally {
+      if (mounted) {
+        setState(() => _isFilling = false);
+      }
     }
   }
 
@@ -339,6 +546,16 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
       width: width,
       points: batchPoints,
     );
+
+    // Prefer persistent WebSocket submitStrokes stream (1 session log +
+    // server-side micro-batching). Fall back to RPC addStroke only if the
+    // stream is temporarily reconnecting.
+    final streamCtrl = _strokeOutCtrl;
+    if (_strokeStreamReady && streamCtrl != null && !streamCtrl.isClosed) {
+      _pendingStreamAcks[clientStrokeId] = pendingKey;
+      streamCtrl.add(input);
+      return;
+    }
 
     _sendQueue.add((input: input, pendingKey: pendingKey));
     _pumpSendQueue();
@@ -840,7 +1057,7 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                       constraints.maxHeight,
                     );
                     return MouseRegion(
-                      cursor: _isEyedropper
+                      cursor: _isEyedropper || _isBucket
                           ? SystemMouseCursors.precise
                           : SystemMouseCursors.basic,
                       child: GestureDetector(
@@ -857,28 +1074,39 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                                   col: coords.col,
                                 ),
                               )
+                            : _isBucket && !_timeLocked
+                            ? (details) => unawaited(
+                                _applyFillAt(
+                                  localPosition: details.localPosition,
+                                  size: canvasSize,
+                                  tileIndex: tileIndex,
+                                  currentStrokes: combinedStrokes,
+                                ),
+                              )
                             : null,
-                        onPanDown: _timeLocked || _isEyedropper
+                        onPanDown: _timeLocked || _isEyedropper || _isBucket
                             ? null
                             : (details) => _startStroke(
                                 details.localPosition,
                                 canvasSize,
                               ),
-                        onPanUpdate: _timeLocked || _isEyedropper
+                        onPanUpdate: _timeLocked || _isEyedropper || _isBucket
                             ? null
                             : (details) => _extendStroke(
                                 details.localPosition,
                                 canvasSize,
                               ),
-                        onPanEnd: _timeLocked || _isEyedropper
+                        onPanEnd: _timeLocked || _isEyedropper || _isBucket
                             ? null
                             : (_) => _endStroke(),
-                        onPanCancel: _timeLocked || _isEyedropper
+                        onPanCancel: _timeLocked || _isEyedropper || _isBucket
                             ? null
                             : _endStroke,
                         child: StrokeCanvas(
                           strokes: combinedStrokes,
                           activeStroke: activeStroke,
+                          cacheEpoch:
+                              drawing?.cacheEpochForTile(tileIndex) ?? 0,
                           guideAssetPath: picture?.assetPath,
                           rows: rows,
                           cols: cols,
@@ -901,6 +1129,15 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
               textColor: MosaicColors.ink,
               message:
                   'Tap any spot on your tile to pick its exact colour from the original picture.',
+            ),
+          ] else if (_isBucket) ...[
+            const SizedBox(height: 12),
+            const StatusBanner(
+              icon: Icons.format_color_fill_rounded,
+              backgroundColor: MosaicColors.marigoldSoft,
+              textColor: MosaicColors.ink,
+              message:
+                  'Tap inside any area to fill it with the selected colour.',
             ),
           ],
           const SizedBox(height: 14),
@@ -947,6 +1184,32 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                       onTap: () => setState(() => _selectedWidth = brush.width),
                     ),
                   _ToolbarPill(
+                    icon: Icons.edit_rounded,
+                    label: 'Pencil',
+                    selected: !_isBucket && !_isEyedropper && !_isEraser,
+                    selectedColor: MosaicColors.marigoldSoft,
+                    enabled: !_timeLocked,
+                    onTap: () => setState(() {
+                      _isBucket = false;
+                      _isEyedropper = false;
+                      _isEraser = false;
+                    }),
+                  ),
+                  _ToolbarPill(
+                    icon: Icons.format_color_fill_rounded,
+                    label: 'Fill',
+                    selected: _isBucket,
+                    selectedColor: MosaicColors.cobalt,
+                    enabled: !_timeLocked,
+                    onTap: () => setState(() {
+                      _isBucket = !_isBucket;
+                      if (_isBucket) {
+                        _isEyedropper = false;
+                        _isEraser = false;
+                      }
+                    }),
+                  ),
+                  _ToolbarPill(
                     icon: Icons.colorize_rounded,
                     label: 'Pick',
                     selected: _isEyedropper,
@@ -954,7 +1217,10 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                     enabled: !_timeLocked && picture != null,
                     onTap: () => setState(() {
                       _isEyedropper = !_isEyedropper;
-                      if (_isEyedropper) _isEraser = false;
+                      if (_isEyedropper) {
+                        _isEraser = false;
+                        _isBucket = false;
+                      }
                     }),
                   ),
                   _ToolbarPill(
@@ -964,7 +1230,10 @@ class _PlayerTileScreenState extends ConsumerState<PlayerTileScreen> {
                     selectedColor: MosaicColors.mintSoft,
                     onTap: () => setState(() {
                       _isEraser = !_isEraser;
-                      if (_isEraser) _isEyedropper = false;
+                      if (_isEraser) {
+                        _isEyedropper = false;
+                        _isBucket = false;
+                      }
                     }),
                   ),
                 ],
@@ -1085,12 +1354,16 @@ class _ToolbarPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = enabled ? MosaicColors.ink : MosaicColors.inkMuted;
     final bg = !enabled
         ? MosaicColors.canvasDeep
         : selected
         ? selectedColor
         : MosaicColors.surface;
+    final fg = !enabled
+        ? MosaicColors.inkMuted
+        : ThemeData.estimateBrightnessForColor(bg) == Brightness.dark
+        ? MosaicColors.surface
+        : MosaicColors.ink;
     final borderColor = enabled ? MosaicColors.ink : MosaicColors.inkMuted;
 
     return GestureDetector(

@@ -7,4 +7,5 @@ fields:
   color: String
   width: double
   points: List<StrokePoint>
+  fillData: String?
   createdAt: DateTime

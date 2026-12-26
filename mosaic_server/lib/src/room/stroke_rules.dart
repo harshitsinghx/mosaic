@@ -27,7 +27,12 @@ abstract final class StrokeRules {
   static const int maxClientStrokeIdLength = 64;
   static const int maxGestureIdLength = 64;
 
+  static const int fillGridSize = 128;
+  static const int maxFillSpans = 4096;
+  static const int maxFillDataLength = 32768;
+
   static final RegExp _idPattern = RegExp(r'^[A-Za-z0-9._:-]+$');
+  static final RegExp _uintPattern = RegExp(r'^\d+$');
 
   /// Normalizes a stroke color token (`eraser` stays lowercase, hex uppercase).
   static String normalizeColor(String raw) {
@@ -93,6 +98,69 @@ abstract final class StrokeRules {
       }
       if (point.x < 0.0 || point.x > 1.0 || point.y < 0.0 || point.y > 1.0) {
         return 'Stroke coordinates must stay within 0..1.';
+      }
+    }
+
+    final fillData = input.fillData;
+    if (fillData != null) {
+      if (normalizeColor(input.color) == eraserColor) {
+        return 'Fill colour must be an opaque #RRGGBB colour.';
+      }
+      if (input.points.length != 1) {
+        return 'Fill bucket must include exactly one tap coordinate.';
+      }
+      final fillError = validateFillData(fillData);
+      if (fillError != null) return fillError;
+    }
+
+    return null;
+  }
+
+  /// Strictly validates compact row-span fill encoding: `<grid>:y,x1,x2;...`.
+  static String? validateFillData(String raw) {
+    if (raw.isEmpty || raw.length > maxFillDataLength) {
+      return 'Fill data exceeds the allowed size limit.';
+    }
+    final colonIdx = raw.indexOf(':');
+    if (colonIdx <= 0 || colonIdx + 1 >= raw.length) {
+      return 'Fill data format is invalid.';
+    }
+    final gridToken = raw.substring(0, colonIdx);
+    if (!_uintPattern.hasMatch(gridToken)) {
+      return 'Fill grid size must be a positive integer.';
+    }
+    final gridSize = int.tryParse(gridToken);
+    if (gridSize != fillGridSize) {
+      return 'Fill grid size must be $fillGridSize.';
+    }
+
+    final body = raw.substring(colonIdx + 1);
+    final spans = body.split(';');
+    if (spans.isEmpty || spans.length > maxFillSpans) {
+      return 'Fill contains too many row spans.';
+    }
+
+    for (final span in spans) {
+      final parts = span.split(',');
+      if (parts.length != 3) {
+        return 'Fill row span format is invalid.';
+      }
+      if (!_uintPattern.hasMatch(parts[0]) ||
+          !_uintPattern.hasMatch(parts[1]) ||
+          !_uintPattern.hasMatch(parts[2])) {
+        return 'Fill row span coordinates must be unsigned integers.';
+      }
+      final y = int.tryParse(parts[0]);
+      final xStart = int.tryParse(parts[1]);
+      final xEnd = int.tryParse(parts[2]);
+      if (y == null || xStart == null || xEnd == null) {
+        return 'Fill row span coordinates are invalid.';
+      }
+      if (y < 0 || y >= fillGridSize) {
+        return 'Fill row index out of range.';
+      }
+      if (xStart < 0 || xEnd >= fillGridSize || xStart > xEnd) {
+        return 'Fill column span out of range.';
       }
     }
 

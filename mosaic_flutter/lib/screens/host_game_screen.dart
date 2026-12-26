@@ -368,18 +368,20 @@ class _HostGameScreenState extends ConsumerState<HostGameScreen> {
                                     Expanded(
                                       child: Padding(
                                         padding: const EdgeInsets.all(4),
-                                        child: _LiveBoardTile(
-                                          row: r,
-                                          col: c,
-                                          tileIndex: r * cols + c,
-                                          drawingKey: _drawingKey,
-                                          player: byTile[r * cols + c],
-                                          onClear: (player) =>
-                                              _confirmClearTile(
-                                                r * cols + c,
-                                                player.nickname,
-                                              ),
-                                          onRemove: _confirmRemovePlayer,
+                                        child: RepaintBoundary(
+                                          child: _LiveBoardTile(
+                                            row: r,
+                                            col: c,
+                                            tileIndex: r * cols + c,
+                                            drawingKey: _drawingKey,
+                                            player: byTile[r * cols + c],
+                                            onClear: (player) =>
+                                                _confirmClearTile(
+                                                  r * cols + c,
+                                                  player.nickname,
+                                                ),
+                                            onRemove: _confirmRemovePlayer,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -638,6 +640,11 @@ class _SelectiveTileCanvas extends ConsumerWidget {
         drawingKey,
       ).select((s) => s.renderStrokesForTile(tileIndex)),
     );
-    return StrokeCanvas(strokes: strokes);
+    final cacheEpoch = ref.watch(
+      drawingProvider(
+        drawingKey,
+      ).select((s) => s.cacheEpochForTile(tileIndex)),
+    );
+    return StrokeCanvas(strokes: strokes, cacheEpoch: cacheEpoch);
   }
 }

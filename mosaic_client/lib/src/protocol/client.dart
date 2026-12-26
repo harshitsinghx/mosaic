@@ -545,6 +545,29 @@ class EndpointRoom extends _isc.EndpointRef {
     },
   );
 
+  /// Persistent single-connection input stream for live drawing uploads.
+  ///
+  /// Eliminates per-segment HTTP/RPC dispatch, header parsing, and session-log
+  /// database writes while keeping every server check (token, room state,
+  /// `endsAt + 1s`, tile ownership, undo tombstones, and duplicate idempotency)
+  /// inside the same single atomic CTE query as [addStroke].
+  ///
+  /// Yields the acknowledged `clientStrokeId` (or `undone:<clientStrokeId>`
+  /// when the gesture was already undone) in strict per-player arrival order.
+  _ida.Stream<String> submitStrokes(
+    String code,
+    String playerToken,
+    _ida.Stream<_i8bntmxb.StrokeInput> strokes,
+  ) => caller.callStreamingServerEndpoint<_ida.Stream<String>, String>(
+    'room',
+    'submitStrokes',
+    {
+      'code': code,
+      'playerToken': playerToken,
+    },
+    {'strokes': strokes},
+  );
+
   /// Verifies [playerToken], records an idempotent tombstone for [gestureId],
   /// deletes all segments of that gesture belonging to the caller, and
   /// broadcasts `gestureUndone` live.

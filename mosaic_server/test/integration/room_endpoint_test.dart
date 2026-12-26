@@ -1512,6 +1512,107 @@ void main() {
               'p95=${p95.toStringAsFixed(2)}ms | '
               'max=${samplesMs.last.toStringAsFixed(2)}ms',
             );
+
+            // Verify persistent submitStrokes stream (acks + undone tombstone + unauthorized).
+            await endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'warm',
+            );
+            final acks = await endpoints.room
+                .submitStrokes(
+                  sessionBuilder,
+                  created.joinCode,
+                  p1.playerToken,
+                  Stream.fromIterable([
+                    makeParallelStroke('stream-g1', 'stream-g1_0'),
+                    makeParallelStroke('warm', 'warm_late_1'),
+                  ]),
+                )
+                .toList();
+            expect(acks, ['stream-g1_0', 'undone:warm_late_1']);
+
+            await expectLater(
+              endpoints.room
+                  .submitStrokes(
+                    sessionBuilder,
+                    created.joinCode,
+                    'bad-token',
+                    Stream.value(makeParallelStroke('bad-g', 'bad-g_0')),
+                  )
+                  .toList(),
+              throwsA(
+                isA<RoomException>().having(
+                  (e) => e.code,
+                  'code',
+                  RoomErrorCode.unauthorized,
+                ),
+              ),
+            );
+
+            // Verify fill bucket payload persists in order behind strokes and undoes cleanly.
+            final fillInput = StrokeInput(
+              gestureId: 'fill-g1',
+              clientStrokeId: 'fill-g1_0',
+              color: '#2563EB',
+              width: 0.026,
+              points: [StrokePoint(x: 0.5, y: 0.5)],
+              fillData: '128:10,20,40;11,18,42',
+            );
+            final savedFill = await endpoints.room.addStroke(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              fillInput,
+            );
+            expect(savedFill, isNotNull);
+            expect(savedFill!.fillData, '128:10,20,40;11,18,42');
+
+            final persistedFill = await Stroke.db.findFirstRow(
+              sessionBuilder.build(),
+              where: (t) => t.clientStrokeId.equals('fill-g1_0'),
+            );
+            expect(persistedFill?.fillData, '128:10,20,40;11,18,42');
+
+            final undone = await endpoints.room.undoGesture(
+              sessionBuilder,
+              created.joinCode,
+              p1.playerToken,
+              'fill-g1',
+            );
+            expect(undone, isTrue);
+            expect(
+              await Stroke.db.findFirstRow(
+                sessionBuilder.build(),
+                where: (t) => t.clientStrokeId.equals('fill-g1_0'),
+              ),
+              isNull,
+            );
+
+            // Reject invalid fillData through the real endpoint.
+            await expectLater(
+              endpoints.room.addStroke(
+                sessionBuilder,
+                created.joinCode,
+                p1.playerToken,
+                StrokeInput(
+                  gestureId: 'bad-fill',
+                  clientStrokeId: 'bad-fill_0',
+                  color: '#2563EB',
+                  width: 0.026,
+                  points: [StrokePoint(x: 0.5, y: 0.5)],
+                  fillData: '64:1,2,3',
+                ),
+              ),
+              throwsA(
+                isA<RoomException>().having(
+                  (e) => e.code,
+                  'code',
+                  RoomErrorCode.invalidStroke,
+                ),
+              ),
+            );
           },
         );
       });

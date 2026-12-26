@@ -362,6 +362,63 @@ void main() {
       // Updating tile 0 MUST leave tile 1's cached list reference identical.
       final tile1After = state.renderStrokesForTile(1);
       expect(identical(tile1Before, tile1After), isTrue);
+      // Out-of-order insert bumped tile 0's cacheEpoch; tile 1 stays at 0.
+      expect(state.cacheEpochForTile(0), greaterThan(0));
+      expect(state.cacheEpochForTile(1), 0);
+    },
+  );
+
+  test(
+    'TileStrokeLayerCache paints incrementally, preserves eraser transparency, and rebuilds on epoch change',
+    () async {
+      final cache = TileStrokeLayerCache();
+      addTearDown(cache.dispose);
+
+      // 1) Initial brush line across y=50.
+      final brush = RenderStroke(
+        key: '0:g1_0',
+        gestureId: 'g1',
+        color: '#E85A46',
+        width: 0.2,
+        points: [StrokePoint(x: 0.1, y: 0.5), StrokePoint(x: 0.9, y: 0.5)],
+      );
+      cache.update(strokes: [brush], width: 100, height: 100, cacheEpoch: 0);
+      expect(cache.bakedCount, 1);
+
+      // 2) Incrementally append eraser at (70, 50) without bumping epoch.
+      final eraser = RenderStroke(
+        key: '0:g2_0',
+        gestureId: 'g2',
+        color: 'eraser',
+        width: 0.25,
+        points: [StrokePoint(x: 0.7, y: 0.5)],
+      );
+      cache.update(
+        strokes: [brush, eraser],
+        width: 100,
+        height: 100,
+        cacheEpoch: 0,
+      );
+      expect(cache.bakedCount, 2);
+
+      var bytes = (await cache.image!.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      expect(
+        bytes.getUint8((50 * 100 + 30) * 4 + 3),
+        255,
+      ); // brush stays opaque
+      expect(
+        bytes.getUint8((50 * 100 + 70) * 4 + 3),
+        0,
+      ); // erased -> transparent
+
+      // 3) Undo eraser (epoch bumped) -> pixel at (70, 50) is opaque again!
+      cache.update(strokes: [brush], width: 100, height: 100, cacheEpoch: 1);
+      bytes = (await cache.image!.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      expect(bytes.getUint8((50 * 100 + 70) * 4 + 3), 255);
     },
   );
 

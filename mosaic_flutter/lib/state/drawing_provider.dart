@@ -13,7 +13,9 @@ import 'room_providers.dart';
 /// grouped by tile, with:
 /// - deduplication,
 /// - deterministic segment ordering for pipelined/out-of-order arrivals,
-/// - cached per-tile `List<RenderStroke>` references for selective repainting,
+/// - incremental per-tile `List<RenderStroke>` updates + `cacheEpoch` tracking
+///   so `TileStrokeLayerCache` paints only new segments in O(Δ) time,
+/// - frame-rate (~16 ms / 60 Hz) event coalescing for incoming WebSocket events,
 /// - undone-gesture suppression, and
 /// - exponential-backoff reconnection.
 typedef DrawingStreamKey = ({String joinCode, String token});
@@ -22,6 +24,7 @@ class DrawingState {
   final LobbyStatusKind status;
   final Map<int, List<PublicStroke>> strokesByTile;
   final Map<int, List<RenderStroke>> renderStrokesByTile;
+  final Map<int, int> cacheEpochs;
   final Map<int, int> clearVersions;
   final Map<int, Set<String>> undoneGesturesByTile;
   final String? errorMessage;
@@ -32,6 +35,7 @@ class DrawingState {
     this.status = LobbyStatusKind.connecting,
     this.strokesByTile = const {},
     this.renderStrokesByTile = const {},
+    this.cacheEpochs = const {},
     this.clearVersions = const {},
     this.undoneGesturesByTile = const {},
     this.errorMessage,
@@ -43,9 +47,13 @@ class DrawingState {
       strokesByTile[tileIndex] ?? const [];
 
   /// Returns a stable cached list reference for [tileIndex]; unchanged tiles
-  /// keep the exact same instance so `TileStrokePainter.shouldRepaint` skips them.
+  /// keep the exact same instance so unchanged tile widgets skip rebuilds.
   List<RenderStroke> renderStrokesForTile(int tileIndex) =>
       renderStrokesByTile[tileIndex] ?? const [];
+
+  /// Incremented only on undo, clear, or out-of-order insert so the tile's
+  /// offscreen bitmap cache knows when to rebuild instead of appending.
+  int cacheEpochForTile(int tileIndex) => cacheEpochs[tileIndex] ?? 0;
 
   int clearVersionForTile(int tileIndex) => clearVersions[tileIndex] ?? 0;
 
@@ -70,6 +78,7 @@ class DrawingState {
     LobbyStatusKind? status,
     Map<int, List<PublicStroke>>? strokesByTile,
     Map<int, List<RenderStroke>>? renderStrokesByTile,
+    Map<int, int>? cacheEpochs,
     Map<int, int>? clearVersions,
     Map<int, Set<String>>? undoneGesturesByTile,
     String? errorMessage,
@@ -81,6 +90,7 @@ class DrawingState {
       status: status ?? this.status,
       strokesByTile: strokesByTile ?? this.strokesByTile,
       renderStrokesByTile: renderStrokesByTile ?? this.renderStrokesByTile,
+      cacheEpochs: cacheEpochs ?? this.cacheEpochs,
       clearVersions: clearVersions ?? this.clearVersions,
       undoneGesturesByTile: undoneGesturesByTile ?? this.undoneGesturesByTile,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -90,12 +100,13 @@ class DrawingState {
   }
 }
 
-/// Inserts [incoming] into [list] in deterministic order:
+/// Inserts [incoming] into [list] in deterministic order and returns the index
+/// where it was inserted:
 /// - If [list] already has segments with the same `gestureId`, inserts by
 ///   numeric segment suffix (`<gestureId>_<index>`) so out-of-order pipelined
 ///   segments still render in exact drawing order (`0, 1, 2, ...`).
 /// - Otherwise appends at the end.
-void insertStrokeOrdered(List<PublicStroke> list, PublicStroke incoming) {
+int insertStrokeOrdered(List<PublicStroke> list, PublicStroke incoming) {
   final incomingSeg = _parseSegmentIndex(incoming.clientStrokeId);
   if (incomingSeg != null) {
     var insertAt = list.length;
@@ -113,10 +124,12 @@ void insertStrokeOrdered(List<PublicStroke> list, PublicStroke incoming) {
     }
     if (foundSameGesture) {
       list.insert(insertAt, incoming);
-      return;
+      return insertAt;
     }
   }
+  final insertAt = list.length;
   list.add(incoming);
+  return insertAt;
 }
 
 int? _parseSegmentIndex(String clientStrokeId) {
@@ -133,10 +146,14 @@ final drawingProvider = NotifierProvider.autoDispose
 class DrawingNotifier extends Notifier<DrawingState> {
   DrawingNotifier(this.streamKey);
 
+  static const Duration _frameFlushInterval = Duration(milliseconds: 16);
+
   final DrawingStreamKey streamKey;
 
   StreamSubscription<DrawingEvent>? _subscription;
   Timer? _reconnectTimer;
+  Timer? _flushTimer;
+  final List<DrawingEvent> _pendingEvents = [];
   final Set<String> _seenKeys = {};
   bool _disposed = false;
 
@@ -144,92 +161,78 @@ class DrawingNotifier extends Notifier<DrawingState> {
   DrawingState build() {
     _disposed = false;
     _seenKeys.clear();
+    _pendingEvents.clear();
     ref.onDispose(_cleanup);
     Future.microtask(_connect);
     return const DrawingState();
   }
 
   /// Adds a confirmed stroke immediately unless its gesture was already undone.
-  /// Only updates the changed tile's cached `List<RenderStroke>` reference.
+  /// Updates only the changed tile's cached `List<RenderStroke>` incrementally.
   void recordStroke(PublicStroke stroke) {
-    if (state.isGestureUndone(stroke.tileIndex, stroke.gestureId)) return;
-
-    final key = '${stroke.tileIndex}:${stroke.clientStrokeId}';
-    if (!_seenKeys.add(key)) return;
-
-    final nextMap = Map<int, List<PublicStroke>>.from(state.strokesByTile);
-    final list = List<PublicStroke>.from(nextMap[stroke.tileIndex] ?? const []);
-    insertStrokeOrdered(list, stroke);
-    nextMap[stroke.tileIndex] = list;
-
-    final nextRenderMap = Map<int, List<RenderStroke>>.from(
-      state.renderStrokesByTile,
-    );
-    nextRenderMap[stroke.tileIndex] = list
-        .map(RenderStroke.fromPublic)
-        .toList(growable: false);
-
-    state = state.copyWith(
-      strokesByTile: nextMap,
-      renderStrokesByTile: nextRenderMap,
-    );
+    final working = _WorkingBatch(state, _seenKeys);
+    if (!working.applyStroke(stroke)) return;
+    state = working.commit();
   }
 
   /// Removes all segments of [gestureId] on [tileIndex] and remembers the
   /// tombstone so late-arriving segments never reappear.
   void undoGesture(int tileIndex, String gestureId) {
-    final nextUndone = Map<int, Set<String>>.from(state.undoneGesturesByTile);
-    final tileSet = Set<String>.from(nextUndone[tileIndex] ?? const {})
-      ..add(gestureId);
-    nextUndone[tileIndex] = tileSet;
-
-    final nextMap = Map<int, List<PublicStroke>>.from(state.strokesByTile);
-    final nextRenderMap = Map<int, List<RenderStroke>>.from(
-      state.renderStrokesByTile,
-    );
-    final existing = nextMap[tileIndex];
-    if (existing != null) {
-      final filtered = existing.where((s) => s.gestureId != gestureId).toList();
-      for (final removed in existing) {
-        if (removed.gestureId == gestureId) {
-          _seenKeys.remove('$tileIndex:${removed.clientStrokeId}');
-        }
-      }
-      nextMap[tileIndex] = filtered;
-      nextRenderMap[tileIndex] = filtered
-          .map(RenderStroke.fromPublic)
-          .toList(growable: false);
-    }
-
-    state = state.copyWith(
-      strokesByTile: nextMap,
-      renderStrokesByTile: nextRenderMap,
-      undoneGesturesByTile: nextUndone,
-    );
+    final working = _WorkingBatch(state, _seenKeys);
+    working.applyUndo(tileIndex, gestureId);
+    state = working.commit();
   }
 
   /// Clears all strokes for [tileIndex] when host clears a tile or removes a player.
   void clearTile(int tileIndex) {
-    _seenKeys.removeWhere((k) => k.startsWith('$tileIndex:'));
-    final nextMap = Map<int, List<PublicStroke>>.from(state.strokesByTile)
-      ..remove(tileIndex);
-    final nextRenderMap = Map<int, List<RenderStroke>>.from(
-      state.renderStrokesByTile,
-    )..remove(tileIndex);
-    final nextVersions = Map<int, int>.from(state.clearVersions);
-    nextVersions[tileIndex] = (nextVersions[tileIndex] ?? 0) + 1;
+    final working = _WorkingBatch(state, _seenKeys);
+    working.applyClear(tileIndex);
+    state = working.commit();
+  }
 
-    state = state.copyWith(
-      strokesByTile: nextMap,
-      renderStrokesByTile: nextRenderMap,
-      clearVersions: nextVersions,
-    );
+  void _flushPendingEvents() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    if (_disposed || _pendingEvents.isEmpty) return;
+
+    final events = List<DrawingEvent>.from(_pendingEvents);
+    _pendingEvents.clear();
+
+    final working = _WorkingBatch(state, _seenKeys);
+    var changed = false;
+    for (final event in events) {
+      if (event.type == DrawingEventType.stroke && event.stroke != null) {
+        if (working.applyStroke(event.stroke!)) changed = true;
+      } else if (event.type == DrawingEventType.tileCleared &&
+          event.clearedTileIndex != null) {
+        working.applyClear(event.clearedTileIndex!);
+        changed = true;
+      } else if (event.type == DrawingEventType.gestureUndone &&
+          event.undoneTileIndex != null &&
+          event.undoneGestureId != null) {
+        working.applyUndo(event.undoneTileIndex!, event.undoneGestureId!);
+        changed = true;
+      }
+    }
+
+    final needsStatusUpdate = state.status != LobbyStatusKind.live;
+    if (changed || needsStatusUpdate) {
+      state = working.commit(
+        status: LobbyStatusKind.live,
+        clearError: true,
+        reconnectAttempt: 0,
+        isFatalError: false,
+      );
+    }
   }
 
   void retry() {
     if (_disposed) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _pendingEvents.clear();
     state = state.copyWith(
       reconnectAttempt: 0,
       isFatalError: false,
@@ -242,12 +245,15 @@ class DrawingNotifier extends Notifier<DrawingState> {
     if (_disposed) return;
     unawaited(_subscription?.cancel());
 
-    state = state.copyWith(
-      status: _seenKeys.isEmpty
-          ? LobbyStatusKind.connecting
-          : LobbyStatusKind.reconnecting,
-      isFatalError: false,
-    );
+    final nextStatus = _seenKeys.isEmpty
+        ? LobbyStatusKind.connecting
+        : LobbyStatusKind.reconnecting;
+    if (state.status != nextStatus || state.isFatalError) {
+      state = state.copyWith(
+        status: nextStatus,
+        isFatalError: false,
+      );
+    }
 
     final stream = ref
         .read(serverClientProvider)
@@ -257,25 +263,12 @@ class DrawingNotifier extends Notifier<DrawingState> {
     _subscription = stream.listen(
       (event) {
         if (_disposed) return;
-        state = state.copyWith(
-          status: LobbyStatusKind.live,
-          clearError: true,
-          reconnectAttempt: 0,
-          isFatalError: false,
-        );
-        if (event.type == DrawingEventType.stroke && event.stroke != null) {
-          recordStroke(event.stroke!);
-        } else if (event.type == DrawingEventType.tileCleared &&
-            event.clearedTileIndex != null) {
-          clearTile(event.clearedTileIndex!);
-        } else if (event.type == DrawingEventType.gestureUndone &&
-            event.undoneTileIndex != null &&
-            event.undoneGestureId != null) {
-          undoGesture(event.undoneTileIndex!, event.undoneGestureId!);
-        }
+        _pendingEvents.add(event);
+        _flushTimer ??= Timer(_frameFlushInterval, _flushPendingEvents);
       },
       onError: (Object error) {
         if (_disposed) return;
+        _flushPendingEvents();
         if (error is RoomException &&
             (error.code == RoomErrorCode.unauthorized ||
                 error.code == RoomErrorCode.roomNotFound ||
@@ -292,6 +285,7 @@ class DrawingNotifier extends Notifier<DrawingState> {
       },
       onDone: () {
         if (_disposed) return;
+        _flushPendingEvents();
         _scheduleReconnect('Drawing connection closed. Reconnecting…');
       },
       cancelOnError: true,
@@ -317,8 +311,151 @@ class DrawingNotifier extends Notifier<DrawingState> {
     _disposed = true;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _pendingEvents.clear();
     unawaited(_subscription?.cancel());
     _subscription = null;
+  }
+}
+
+/// Applies one or more drawing events lazily, copying each touched tile's
+/// lists at most once per 16 ms frame flush and allocating only the new
+/// `RenderStroke` objects on append-only strokes.
+class _WorkingBatch {
+  _WorkingBatch(this._base, this._seenKeys);
+
+  final DrawingState _base;
+  final Set<String> _seenKeys;
+
+  Map<int, List<PublicStroke>>? _strokesByTile;
+  Map<int, List<RenderStroke>>? _renderByTile;
+  Map<int, int>? _cacheEpochs;
+  Map<int, int>? _clearVersions;
+  Map<int, Set<String>>? _undoneByTile;
+  final Set<int> _copiedStrokeTiles = {};
+  final Set<int> _copiedRenderTiles = {};
+  final Set<int> _copiedUndoneTiles = {};
+
+  Map<int, List<PublicStroke>> get _strokes =>
+      _strokesByTile ??= Map<int, List<PublicStroke>>.from(_base.strokesByTile);
+  Map<int, List<RenderStroke>> get _renders => _renderByTile ??=
+      Map<int, List<RenderStroke>>.from(_base.renderStrokesByTile);
+  Map<int, int> get _epochs =>
+      _cacheEpochs ??= Map<int, int>.from(_base.cacheEpochs);
+  Map<int, int> get _clears =>
+      _clearVersions ??= Map<int, int>.from(_base.clearVersions);
+  Map<int, Set<String>> get _undone =>
+      _undoneByTile ??= Map<int, Set<String>>.from(_base.undoneGesturesByTile);
+
+  bool _isUndone(int tileIndex, String gestureId) {
+    final map = _undoneByTile ?? _base.undoneGesturesByTile;
+    return map[tileIndex]?.contains(gestureId) ?? false;
+  }
+
+  bool applyStroke(PublicStroke stroke) {
+    final tileIndex = stroke.tileIndex;
+    if (_isUndone(tileIndex, stroke.gestureId)) return false;
+
+    final key = '$tileIndex:${stroke.clientStrokeId}';
+    if (!_seenKeys.add(key)) return false;
+
+    final strokesMap = _strokes;
+    final rendersMap = _renders;
+
+    List<PublicStroke> publicList;
+    if (_copiedStrokeTiles.add(tileIndex)) {
+      publicList = List<PublicStroke>.from(strokesMap[tileIndex] ?? const []);
+      strokesMap[tileIndex] = publicList;
+    } else {
+      publicList = strokesMap[tileIndex]!;
+    }
+
+    List<RenderStroke> renderList;
+    if (_copiedRenderTiles.add(tileIndex)) {
+      renderList = List<RenderStroke>.from(rendersMap[tileIndex] ?? const []);
+      rendersMap[tileIndex] = renderList;
+    } else {
+      renderList = rendersMap[tileIndex]!;
+    }
+
+    final previousLen = publicList.length;
+    final insertAt = insertStrokeOrdered(publicList, stroke);
+    final renderStroke = RenderStroke.fromPublic(stroke);
+    if (insertAt == previousLen) {
+      // Append-only fast path: O(1), cacheEpoch stays unchanged!
+      renderList.add(renderStroke);
+    } else {
+      // Out-of-order insert: invalidate offscreen tile cache so it rebuilds.
+      renderList.insert(insertAt, renderStroke);
+      final epochs = _epochs;
+      epochs[tileIndex] = (epochs[tileIndex] ?? 0) + 1;
+    }
+    return true;
+  }
+
+  void applyUndo(int tileIndex, String gestureId) {
+    final undoneMap = _undone;
+    Set<String> tileSet;
+    if (_copiedUndoneTiles.add(tileIndex)) {
+      tileSet = Set<String>.from(undoneMap[tileIndex] ?? const {});
+      undoneMap[tileIndex] = tileSet;
+    } else {
+      tileSet = undoneMap[tileIndex]!;
+    }
+    tileSet.add(gestureId);
+
+    final strokesMap = _strokes;
+    final existing = strokesMap[tileIndex];
+    if (existing != null) {
+      final filtered = existing.where((s) => s.gestureId != gestureId).toList();
+      for (final removed in existing) {
+        if (removed.gestureId == gestureId) {
+          _seenKeys.remove('$tileIndex:${removed.clientStrokeId}');
+        }
+      }
+      strokesMap[tileIndex] = filtered;
+      _copiedStrokeTiles.add(tileIndex);
+
+      _renders[tileIndex] = filtered
+          .map(RenderStroke.fromPublic)
+          .toList(growable: true);
+      _copiedRenderTiles.add(tileIndex);
+    }
+
+    final epochs = _epochs;
+    epochs[tileIndex] = (epochs[tileIndex] ?? 0) + 1;
+  }
+
+  void applyClear(int tileIndex) {
+    _seenKeys.removeWhere((k) => k.startsWith('$tileIndex:'));
+    _strokes.remove(tileIndex);
+    _renders.remove(tileIndex);
+    _copiedStrokeTiles.remove(tileIndex);
+    _copiedRenderTiles.remove(tileIndex);
+    final epochs = _epochs;
+    epochs[tileIndex] = (epochs[tileIndex] ?? 0) + 1;
+    final clears = _clears;
+    clears[tileIndex] = (clears[tileIndex] ?? 0) + 1;
+  }
+
+  DrawingState commit({
+    LobbyStatusKind? status,
+    bool clearError = false,
+    int? reconnectAttempt,
+    bool? isFatalError,
+  }) {
+    return _base.copyWith(
+      status: status,
+      strokesByTile: _strokesByTile,
+      renderStrokesByTile: _renderByTile,
+      cacheEpochs: _cacheEpochs,
+      clearVersions: _clearVersions,
+      undoneGesturesByTile: _undoneByTile,
+      clearError: clearError,
+      reconnectAttempt: reconnectAttempt,
+      isFatalError: isFatalError,
+    );
   }
 }
 

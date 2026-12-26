@@ -22,6 +22,7 @@ abstract class StrokeInput
     required this.color,
     required this.width,
     required this.points,
+    this.fillData,
   });
 
   factory StrokeInput({
@@ -30,6 +31,7 @@ abstract class StrokeInput
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
+    String? fillData,
   }) = _StrokeInputImpl;
 
   factory StrokeInput.fromJson(Map<String, dynamic> jsonSerialization) {
@@ -41,6 +43,7 @@ abstract class StrokeInput
       points: _is3fi0ba.Protocol().deserialize<List<_im9ueh85.StrokePoint>>(
         jsonSerialization['points'],
       ),
+      fillData: jsonSerialization['fillData'] as String?,
     );
   }
 
@@ -54,6 +57,8 @@ abstract class StrokeInput
 
   List<_im9ueh85.StrokePoint> points;
 
+  String? fillData;
+
   /// Returns a shallow copy of this [StrokeInput]
   /// with some or all fields replaced by the given arguments.
   @_isc.useResult
@@ -63,6 +68,7 @@ abstract class StrokeInput
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
+    String? fillData,
   });
   @override
   Map<String, dynamic> toJson() {
@@ -73,6 +79,7 @@ abstract class StrokeInput
       'color': color,
       'width': width,
       'points': points.toJson(valueToJson: (v) => v.toJson()),
+      if (fillData != null) 'fillData': fillData,
     };
   }
 
@@ -85,6 +92,7 @@ abstract class StrokeInput
       'color': color,
       'width': width,
       'points': points.toJson(valueToJson: (v) => v.toJsonForProtocol()),
+      if (fillData != null) 'fillData': fillData,
     };
   }
 
@@ -94,6 +102,8 @@ abstract class StrokeInput
   }
 }
 
+class _Undefined {}
+
 class _StrokeInputImpl extends StrokeInput {
   _StrokeInputImpl({
     required String gestureId,
@@ -101,12 +111,14 @@ class _StrokeInputImpl extends StrokeInput {
     required String color,
     required double width,
     required List<_im9ueh85.StrokePoint> points,
+    String? fillData,
   }) : super._(
          gestureId: gestureId,
          clientStrokeId: clientStrokeId,
          color: color,
          width: width,
          points: points,
+         fillData: fillData,
        );
 
   /// Returns a shallow copy of this [StrokeInput]
@@ -119,6 +131,7 @@ class _StrokeInputImpl extends StrokeInput {
     String? color,
     double? width,
     List<_im9ueh85.StrokePoint>? points,
+    Object? fillData = _Undefined,
   }) {
     return StrokeInput(
       gestureId: gestureId ?? this.gestureId,
@@ -126,6 +139,7 @@ class _StrokeInputImpl extends StrokeInput {
       color: color ?? this.color,
       width: width ?? this.width,
       points: points ?? this.points.map((e0) => e0.copyWith()).toList(),
+      fillData: fillData is String? ? fillData : this.fillData,
     );
   }
 }

@@ -204,10 +204,12 @@ class _RevealScreenState extends ConsumerState<RevealScreen> {
                   for (var c = 0; c < widget.cols; c++)
                     Expanded(
                       child: StrokeCanvas(
-                        strokes: drawing
-                            .strokesForTile(r * widget.cols + c)
-                            .map(RenderStroke.fromPublic)
-                            .toList(),
+                        strokes: drawing.renderStrokesForTile(
+                          r * widget.cols + c,
+                        ),
+                        cacheEpoch: drawing.cacheEpochForTile(
+                          r * widget.cols + c,
+                        ),
                       ),
                     ),
                 ],
@@ -361,10 +363,8 @@ class _RevealScreenState extends ConsumerState<RevealScreen> {
                           picture != null) {
                         final myDrawingTile = _framedTile(
                           StrokeCanvas(
-                            strokes: drawing
-                                .strokesForTile(tileIndex)
-                                .map(RenderStroke.fromPublic)
-                                .toList(),
+                            strokes: drawing.renderStrokesForTile(tileIndex),
+                            cacheEpoch: drawing.cacheEpochForTile(tileIndex),
                           ),
                         );
                         final myOriginalTile = _framedTile(
